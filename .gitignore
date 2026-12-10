@@ -1,0 +1,16 @@
+# Generated project skill placements and sjskills machine-local state.
+/.agents/skills/*
+/.claude/skills/*
+/.claude/worktrees/
+/.sjskills/
+
+# Scratch output from local experiments.
+/.tmp/
+__pycache__/
+*.pyc
+
+# Lock and ledger files xllock writes beside workbooks it is tried on.
+.xllock/
+
+# Rust build output.
+/target/
