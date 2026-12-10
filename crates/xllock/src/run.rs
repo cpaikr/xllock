@@ -33,6 +33,8 @@ pub struct Prepared {
     series: SeriesRef,
     record: HolderRecord,
     base_digest: Digest,
+    /// The output's stamp.
+    next: Stamp,
     waited: Duration,
     notices: Vec<Notice>,
     // Dropped in this order: the record goes before the lock is released.
@@ -68,9 +70,9 @@ fn same_name(a: &str, b: &str) -> bool {
 }
 
 /// Steps 1-5 of `run`: lock, resolve, check the caller's expectation, refuse
-/// while a member is open elsewhere, refuse an ambiguous latest. `now` names
-/// the output and the run.
-pub fn begin(request: Request, now: &jiff::Zoned) -> Result<Prepared, Error> {
+/// while a member is open elsewhere, refuse an ambiguous latest. The local
+/// time once the lock is held names the output and the run.
+pub fn begin(request: Request) -> Result<Prepared, Error> {
     let series = SeriesRef::from_path(&request.series)
         .map_err(|reason| Error::NoSeries { path: request.series.clone(), reason: reason.into() })?;
     let chosen = request.base.as_deref().map(file_name);
@@ -87,6 +89,7 @@ pub fn begin(request: Request, now: &jiff::Zoned) -> Result<Prepared, Error> {
             Error::Locked { waited: started.elapsed(), holder: HolderRecord::read(&series.holder_path()).map(Box::new) }
         })?;
     let waited = started.elapsed();
+    let now = jiff::Zoned::now();
 
     let members = series.members().map_err(Error::io("list", series.dir()))?;
     let Some((newest, older)) = members.split_last() else {
@@ -153,7 +156,7 @@ pub fn begin(request: Request, now: &jiff::Zoned) -> Result<Prepared, Error> {
     let run_dir = record.staged.parent().expect("the staged output is inside its run folder");
     std::fs::create_dir_all(run_dir).map_err(Error::io("create", run_dir))?;
 
-    Ok(Prepared { series, record, base_digest, waited, notices, holder_file, lock })
+    Ok(Prepared { series, record, base_digest, next, waited, notices, holder_file, lock })
 }
 
 impl Prepared {
@@ -182,7 +185,7 @@ impl Prepared {
     /// output only when the child exited zero, the base is unchanged, and
     /// the output exists; then append to the ledger and release the lock.
     /// A staged output that is not published stays where it is.
-    pub fn finish(self, child: Result<i32, std::io::Error>, now: jiff::Timestamp) -> Result<Finished, Error> {
+    pub fn finish(self, child: Result<i32, std::io::Error>) -> Result<Finished, Error> {
         let staged = self.record.staged.clone();
         let base = self.base_path();
         let output = self.output_path();
@@ -236,7 +239,7 @@ impl Prepared {
             let _ = std::fs::remove_dir(staged.parent().expect("inside its run folder"));
         }
         let entry = Entry {
-            finished_at: now,
+            finished_at: jiff::Timestamp::now(),
             run_id: self.record.run_id.clone(),
             holder: self.record.label.clone(),
             pid: self.record.pid,
@@ -250,11 +253,35 @@ impl Prepared {
         let ledger_path = self.series.ledger_path();
         let recorded = ledger::append(&ledger_path, &entry);
 
-        let Self { series, record, base_digest, waited, mut notices, holder_file, lock } = self;
+        // Someone outside xllock (usually the person) may have saved a
+        // later version while the child ran; the published output is then
+        // not the newest, and the caller should know.
+        let newer: Vec<String> = match &result {
+            Ok(Publication::Published { .. }) => self
+                .series
+                .members()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|m| m.stamp > self.next)
+                .map(|m| m.file)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let Self { series, record, base_digest, waited, mut notices, holder_file, lock, .. } = self;
         drop(holder_file);
         drop(lock);
 
         let publication = result?;
+        if !newer.is_empty() {
+            notices.push(Notice {
+                code: "newer_version_exists",
+                message: format!(
+                    "{} was published, but {} was saved meanwhile and is newer",
+                    record.output,
+                    newer.join(", ")
+                ),
+            });
+        }
         if let Err(e) = recorded {
             notices.push(Notice {
                 code: "ledger_not_written",

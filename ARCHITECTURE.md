@@ -90,12 +90,15 @@ the child and every descendant start inside it and die with xllock. A
 series is an invalid invocation (exit status 2). Then, in order:
 
 1. **Lock.** Take the series lock, retrying every 100 ms for up to `--wait`
-   seconds (default 10), then fail with `locked`, naming the holder from its
+   seconds (default 10; a wait too long to represent has no deadline), then
+   fail with `locked`, naming the holder from its
    record. The default is short because agent harnesses kill a shell command
    after a timeout of their own, often two minutes; the caller retries
    instead of xllock waiting.
 2. **Resolve.** List the series and pick the base and the output name, under
-   the lock, and write the holder record. The caller never chooses the base,
+   the lock and from the local time once the lock is held, and write the
+   holder record (to a temporary file renamed into place, so it is never
+   read half-written). The caller never chooses the base,
    except with `--base`.
 3. **Check the caller's expectation.** With `--expect-base` (a file name or
    a path; compared by file name, ignoring case), fail with `base_moved` and
@@ -122,8 +125,14 @@ series is an invalid invocation (exit status 2). Then, in order:
    path), and `XLLOCK_SERIES_DIR` (absolute paths) in its environment and
    xllock's stdin. The child's stdout and stderr both go to xllock's stderr,
    so stdout stays one JSON document. A command that cannot be started is
-   `child_failed` with no exit code. An Excel started over COM is not a
-   descendant; see "What the lock does not cover".
+   `child_failed` with no exit code. Right after it starts, the child is
+   also put into a kill-on-close job of its own; when it exits, closing that
+   job kills any descendant it left running, and xllock waits (up to 5
+   seconds) until those processes are gone and no longer hold the staged
+   output or the base, so nothing changes them while xllock checks and
+   publishes. A descendant started before that assignment stays only in
+   xllock's job and dies when xllock exits. An Excel started over COM is not
+   a descendant; see "What the lock does not cover".
 7. **Publish.** In this order of precedence: a child that exited non-zero or
    did not start is `child_failed` (the details say whether the base also
    changed); a base whose SHA-256 changed or that can no longer be read is
@@ -133,8 +142,11 @@ series is an invalid invocation (exit status 2). Then, in order:
    `MoveFileExW` without the replace flag. It fails if the name is taken and
    while any program still has the staged file open; both, and a staged
    file that cannot be read, are `publish_failed`. On success the empty run
-   folder is removed. In every other case the staged file stays where it is
-   and the error gives its path.
+   folder is removed, and if a member newer than the output appeared while
+   the child ran (usually the person saving), the result carries a
+   `newer_version_exists` warning: the output is published but is not the
+   newest. In every other case the staged file stays where it is and the
+   error gives its path.
 8. **Record and release.** Append the outcome to the ledger, remove the
    holder record, and release the lock. A ledger that cannot be written
    after a successful run is a `ledger_not_written` warning, not a failure.
@@ -161,7 +173,9 @@ as the `--series` path spells it and the lowercase extension (`Lead.xlsx`).
   lock is taken and removed before it is released. It is a separate file
   because a Windows file lock is mandatory: another process can open a
   locked file but its reads fail. A record whose lock is free was left by a
-  killed run and is ignored.
+  killed run and is ignored. In the instant after a new holder takes the
+  lock and before it writes its own record, a killed run's leftover record
+  can be read as the holder's.
 - **Staging.** `.xllock/staging/<run id>/`, one folder per run. xllock never
   deletes a staged workbook; `status` lists the ones failed runs left
   behind.
@@ -204,7 +218,8 @@ newest, the lock (`held`, and the holder record while held), members open
 elsewhere with their owners, the ambiguous-latest condition, staged outputs
 of this series left by runs other than the one holding the lock, and the
 last 10 ledger entries. It holds the lock only for the instant it takes to
-test it, so a `run` polling at that instant retries 100 ms later. A newest
+test it, so a `run` polling at that instant retries 100 ms later, and a
+`run --wait 0` at that instant fails with `locked`. A newest
 member held open without read sharing cannot be hashed, so the ambiguity and
 ledger checks are skipped for it. It fails only with `no_series` or
 `io_error`.
@@ -245,7 +260,9 @@ Follows the automation-facing contract of `xldif` (version `1`).
 - A successful `run` returns `series`, `runId`, `holder`, `base`
   (`file`, `path`, `sha256`), `output` (`file`, `path`, `published`,
   `sha256`), `child.exitCode`, and `waitedMs`. Warnings are
-  `unrecorded_newest` and `ledger_not_written`.
+  `unrecorded_newest`, `newer_version_exists`, and `ledger_not_written`. A
+  failure always has `warnings: []`, as in `xldif`, so a warning found
+  before a failing step is not reported.
 
 ## What stays in the caller's skill
 

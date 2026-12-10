@@ -1,6 +1,7 @@
 //! Each command, and how the rule crate's results and errors become the
 //! process contract's JSON.
 
+use std::os::windows::io::AsRawHandle as _;
 use std::path::Path;
 use std::process::{Command as Process, Stdio};
 use std::time::Duration;
@@ -42,7 +43,7 @@ fn millis(d: Duration) -> u64 {
 /// Joins a kill-on-close Job Object for the rest of xllock's life, so the
 /// child and everything it starts are in the job from their first
 /// instruction and die with xllock.
-fn join_kill_on_close_job() -> Result<(), Failure> {
+fn join_kill_on_close_job() -> Result<&'static win32job::Job, Failure> {
     let fail = |e: win32job::JobError| {
         Failure::new("io_error", format!("could not put xllock in a kill-on-close job: {e}"), None, json!({}), false)
     };
@@ -51,14 +52,50 @@ fn join_kill_on_close_job() -> Result<(), Failure> {
     let job = win32job::Job::create_with_limit_info(&info).map_err(fail)?;
     job.assign_current_process().map_err(fail)?;
     // Closing the job's only handle kills every process in it, xllock
-    // included, so it must stay open until the process exits; Windows
-    // closes it then, after the exit status is set.
-    std::mem::forget(job);
-    Ok(())
+    // included, so it is never closed here; Windows closes it when the
+    // process exits, after the exit status is set.
+    Ok(Box::leak(Box::new(job)))
+}
+
+/// How long to wait for the descendants a finished child left running to
+/// die before checking and publishing anyway.
+const DESCENDANTS_GONE: Duration = Duration::from_secs(5);
+
+/// Runs the child to its exit, then kills any descendant it left running, so
+/// nothing writes to the staged output or the base while xllock checks and
+/// publishes. The child is put in a kill-on-close job of its own right after
+/// it starts; a descendant it starts before that is still in xllock's job
+/// (`outer`) and dies when xllock exits.
+fn run_contained(command: &mut Process, outer: &win32job::Job, files: [&Path; 2]) -> std::io::Result<i32> {
+    let mut info = win32job::ExtendedLimitInfo::new();
+    info.limit_kill_on_job_close();
+    let job = win32job::Job::create_with_limit_info(&info).map_err(std::io::Error::other)?;
+    let mut child = command.spawn()?;
+    if let Err(e) = job.assign_process(child.as_raw_handle() as isize) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(std::io::Error::other(format!("could not contain the command in a job: {e}")));
+    }
+    let status = child.wait();
+    let left = job.query_process_id_list().unwrap_or_default();
+    // Closing the job kills whatever the child left running, but not at
+    // once: a killed process leaves the job before its handles are closed.
+    // So wait until those processes have left xllock's own job and no
+    // longer hold the staged output or the base.
+    drop(job);
+    let deadline = std::time::Instant::now() + DESCENDANTS_GONE;
+    let still_there = || {
+        outer.query_process_id_list().is_ok_and(|now| now.iter().any(|pid| left.contains(pid)))
+            || files.iter().any(|f| xllock::probe::open_elsewhere(f).unwrap_or(false))
+    };
+    while !left.is_empty() && std::time::Instant::now() < deadline && still_there() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    status.map(|s| s.code().expect("a Windows process always has an exit code"))
 }
 
 fn run_child(args: RunArgs) -> Result<Output, Failure> {
-    join_kill_on_close_job()?;
+    let outer = join_kill_on_close_job()?;
     let request = Request {
         series: args.series,
         expect_base: args.expect_base,
@@ -66,21 +103,21 @@ fn run_child(args: RunArgs) -> Result<Output, Failure> {
         wait: Duration::from_secs(args.wait),
         holder: args.holder,
     };
-    let prepared = xllock::run::begin(request, &jiff::Zoned::now()).map_err(|e| failure(&e))?;
+    let prepared = xllock::run::begin(request).map_err(|e| failure(&e))?;
     let (program, rest) = args.command.split_first().expect("clap requires a command");
     // The child's stdout joins its stderr on xllock's stderr, so stdout
     // stays one JSON document.
-    let child = Process::new(program)
+    let mut command = Process::new(program);
+    command
         .args(rest)
         .env("XLLOCK_BASE", prepared.base_path())
         .env("XLLOCK_OUTPUT", prepared.staged_path())
         .env("XLLOCK_SERIES_DIR", prepared.series().dir())
         .stdin(Stdio::inherit())
         .stdout(Stdio::from(std::io::stderr()))
-        .stderr(Stdio::from(std::io::stderr()))
-        .status()
-        .map(|status| status.code().expect("a Windows process always has an exit code"));
-    let finished = prepared.finish(child, jiff::Timestamp::now()).map_err(|e| failure(&e))?;
+        .stderr(Stdio::from(std::io::stderr()));
+    let exit = run_contained(&mut command, outer, [prepared.staged_path(), &prepared.base_path()]);
+    let finished = prepared.finish(exit).map_err(|e| failure(&e))?;
     Ok(run_json(finished))
 }
 

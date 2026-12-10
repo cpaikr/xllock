@@ -28,7 +28,8 @@ impl SeriesLock {
     /// when another process still holds it after `wait`.
     pub fn acquire(path: &Path, wait: Duration) -> std::io::Result<Option<Self>> {
         let file = open_lock_file(path)?;
-        let deadline = Instant::now() + wait;
+        // A wait too long to represent is no deadline at all.
+        let deadline = Instant::now().checked_add(wait);
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(Some(Self { _file: file })),
@@ -36,10 +37,11 @@ impl SeriesLock {
                 Err(TryLockError::Error(e)) => return Err(e),
             }
             let now = Instant::now();
-            if now >= deadline {
-                return Ok(None);
+            match deadline {
+                Some(deadline) if now >= deadline => return Ok(None),
+                Some(deadline) => std::thread::sleep(POLL.min(deadline - now)),
+                None => std::thread::sleep(POLL),
             }
-            std::thread::sleep(POLL.min(deadline - now));
         }
     }
 
@@ -94,10 +96,15 @@ pub struct HolderFile {
 }
 
 impl HolderFile {
+    /// Writes the record whole: to a temporary file first, then renamed
+    /// over any record a killed run left, so a reader never sees half of it.
     pub fn write(path: PathBuf, record: &HolderRecord) -> std::io::Result<Self> {
         let mut text = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
         text.push(b'\n');
-        std::fs::write(&path, text)?;
+        let mut temporary = path.clone().into_os_string();
+        temporary.push(".tmp");
+        std::fs::write(&temporary, text)?;
+        std::fs::rename(&temporary, &path)?;
         Ok(Self { path })
     }
 }

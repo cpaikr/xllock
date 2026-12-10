@@ -209,6 +209,13 @@ exists. Choices made where the design was silent or ambiguous:
   `CARGO_BIN_EXE_*` reaches only the tested package's binaries. M3 ships
   `xllock.exe` alone.
 - **The child inherits xllock's stdin.**
+- **Descendants are killed before publishing**, not only when xllock exits:
+  found in review, a helper left running by the child could otherwise still
+  write the staged output or the base during the checks. The child gets a
+  kill-on-close job of its own, closed when it exits.
+- **`error.details` is new to the shared contract.** `xldif`'s envelope has
+  no such field; recording it as part of contract `1` there, or not, is for
+  `xldif` to decide.
 
 Observed while trying it by hand: a child that saves the base unchanged
 publishes a byte-identical copy, and the next run then refuses with

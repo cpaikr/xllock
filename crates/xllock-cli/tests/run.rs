@@ -268,7 +268,7 @@ fn a_held_lock_is_reported_with_its_holder_and_refused_after_wait() {
     let (ready, release) = (w.arg("ready"), w.arg("release"));
     let holder = spawn(
         &["--series", series, "--holder", "session A"],
-        &[&format!("touch={ready}"), &format!("wait-for={release}"), "copy-base=+a"],
+        &["save=in progress", &format!("touch={ready}"), &format!("wait-for={release}"), "copy-base=+a"],
     );
     wait_for("the child to start", || Path::new(&ready).exists());
 
@@ -325,6 +325,21 @@ fn killing_the_holder_kills_the_child_and_frees_the_lock() {
 
     let r = run(&["--series", series, "--wait", "2"], &["copy-base=+b"]);
     assert_eq!(w.read(r.ok()["output"]["file"].as_str().unwrap()), "v1+b");
+}
+
+#[test]
+fn a_descendant_left_running_is_killed_before_publishing() {
+    let w = Work::new();
+    let series = w.file("Lead_261201_0900.xlsx", "v1");
+    let started = w.arg("grandchild started");
+    // The grandchild holds the staged output open with no sharing, which
+    // would make the move fail if it were still running.
+    let r = run(
+        &["--series", series.to_str().unwrap()],
+        &["save=done", &format!("spawn=hold-output;touch={started};sleep=60000"), &format!("wait-for={started}")],
+    );
+    let output = r.ok()["output"]["file"].as_str().unwrap().to_owned();
+    assert_eq!(w.read(&output), "done");
 }
 
 #[test]
@@ -528,4 +543,22 @@ fn status_reports_a_newest_member_held_open_without_failing() {
         status(&w.arg("Lead_261201_0900.xlsx"))["ambiguousLatest"]["duplicates"],
         serde_json::json!(["Lead_261201_0900.xlsx"])
     );
+}
+
+#[test]
+fn a_version_saved_meanwhile_that_is_newer_than_the_output_is_noted() {
+    let w = Work::new();
+    let series = w.file("Lead_261201_0900.xlsx", "v1");
+    // The person saves a later-stamped version while the child runs.
+    let theirs = w.arg("Lead_991231_0000.xlsx");
+    let r = run(&["--series", series.to_str().unwrap()], &[&format!("append={theirs}|person"), "copy-base=+a"]);
+    r.ok();
+    assert_eq!(r.json["warnings"][0]["code"], "newer_version_exists", "{}", r.json);
+}
+
+#[test]
+fn a_wait_too_long_to_represent_means_no_deadline() {
+    let w = Work::new();
+    let series = w.file("Lead_261201_0900.xlsx", "v1");
+    run(&["--series", series.to_str().unwrap(), "--wait", &u64::MAX.to_string()], &["copy-base=+a"]).ok();
 }

@@ -55,12 +55,33 @@ pub fn append(path: &Path, entry: &Entry) -> std::io::Result<()> {
 }
 
 /// Every entry that parses, oldest first. A missing ledger is empty; a line
-/// that does not parse (a newer xllock's, or a torn write) is skipped.
+/// that does not parse (a newer xllock's, a torn write, or bytes that are
+/// not UTF-8) is skipped.
 pub fn read(path: &Path) -> std::io::Result<Vec<Entry>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    Ok(text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
+    Ok(bytes.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lines_that_do_not_parse_are_skipped() {
+        let dir = std::env::temp_dir().join(format!("xllock-ledger-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Lead.xlsx.jsonl");
+        let good = r#"{"finishedAt":"2026-12-10T12:00:00Z","runId":"r","holder":null,"pid":1,"base":"Lead_261210_1600.xlsx","baseSha256":"0000000000000000000000000000000000000000000000000000000000000000","output":"Lead_261210_1601.xlsx","outcome":"published","outputSha256":null,"childExitCode":0}"#;
+        let mut bytes = b"{\"torn\": \xea\xb9".to_vec();
+        bytes.extend_from_slice(b"\n");
+        bytes.extend_from_slice(good.as_bytes());
+        bytes.extend_from_slice(b"\n");
+        std::fs::write(&path, bytes).unwrap();
+        let entries = super::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].output, "Lead_261210_1601.xlsx");
+    }
 }

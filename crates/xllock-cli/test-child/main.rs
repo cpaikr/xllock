@@ -10,6 +10,9 @@
 //! - `touch=PATH`: create PATH
 //! - `wait-for=PATH`: wait until PATH exists (at most 30 seconds)
 //! - `hold=PATH`: open PATH with no sharing until the process ends
+//! - `hold-output`: the same for `XLLOCK_OUTPUT`
+//! - `spawn=STEP;STEP…`: start another test child with those steps, not
+//!   waiting for it
 //! - `sleep=MS`, `print=TEXT` (stdout), `eprint=TEXT` (stderr), `exit=CODE`
 
 use std::fs::OpenOptions;
@@ -59,6 +62,15 @@ fn main() {
                 }
             }
             "hold" => held.push(OpenOptions::new().read(true).write(true).share_mode(0).open(value).unwrap()),
+            "hold-output" => {
+                held.push(OpenOptions::new().read(true).write(true).share_mode(0).open(var("XLLOCK_OUTPUT")).unwrap());
+            }
+            "spawn" => {
+                let exe = std::env::current_exe().unwrap();
+                // Left running on purpose: the test is that xllock kills it.
+                #[allow(clippy::zombie_processes)]
+                std::process::Command::new(exe).args(value.split(';')).spawn().unwrap();
+            }
             "sleep" => std::thread::sleep(Duration::from_millis(value.parse().unwrap())),
             "print" => println!("{value}"),
             "eprint" => eprintln!("{value}"),
