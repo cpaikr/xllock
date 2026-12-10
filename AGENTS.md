@@ -6,8 +6,10 @@
   the next version of a timestamp-versioned Excel workbook, and the `xllock`
   agent skill that drives it.
 - xllock never starts Excel, never uses COM, and never parses, modifies, or
-  deletes a workbook. It lists files, holds a lock, runs a child command, and
-  writes only under `.xllock/`.
+  deletes a workbook. It lists files, hashes them, holds a lock, runs a child
+  command, and writes only under `.xllock/`. The one exception is moving the
+  child's finished output from `.xllock/staging/` into the series folder,
+  never over an existing file.
 
 ## Read first
 
