@@ -238,7 +238,10 @@ and two harnesses would then not see the same lock.
 newest, the lock (`held`, and the holder record while held), members open
 elsewhere with their owners, the ambiguous-latest condition, staged outputs
 of this series (regular files only) left by runs other than one holding the
-lock before or after the staging scan, and the last 10 ledger entries. The
+lock before or after the staging scan, and the last 10 ledger entries. When
+the lock is held but the holder record cannot be read, the owner of each
+staged folder is unknown, so none is listed and a `staged_not_listed` warning
+says so. The
 lock reported is the one read after the scan; a run folder that disappears
 during the scan is skipped. It holds the lock only for the instant it takes to
 test it, so a `run` polling at that instant retries 100 ms later, and a

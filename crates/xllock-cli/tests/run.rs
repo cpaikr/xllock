@@ -608,6 +608,28 @@ fn status_reports_a_newest_member_held_open_without_failing() {
 }
 
 #[test]
+fn status_lists_no_leftovers_while_the_lock_holder_is_unknown() {
+    let w = Work::new();
+    let series = w.file("Lead_261201_0900.xlsx", "v1");
+    std::fs::create_dir_all(w.path(".xllock/staging/some-run")).unwrap();
+    w.file(".xllock/staging/some-run/Lead_261201_0901.xlsx", "staged");
+    assert_eq!(status(series.to_str().unwrap())["staged"].as_array().unwrap().len(), 1);
+
+    // A run that holds the lock and has no readable holder record.
+    let lock =
+        OpenOptions::new().read(true).write(true).create(true).truncate(false).open(w.path(".xllock/lead.xlsx.lock"));
+    let lock = lock.unwrap();
+    lock.try_lock().unwrap();
+    let r = xllock(&["status", "--series", series.to_str().unwrap()]);
+    let s = r.ok();
+    assert_eq!(s["lock"], serde_json::json!({"held": true, "holder": null}), "{s}");
+    assert_eq!(s["staged"], serde_json::json!([]), "{s}");
+    assert_eq!(r.json["warnings"][0]["code"], "staged_not_listed", "{}", r.json);
+    drop(lock);
+    assert_eq!(status(series.to_str().unwrap())["staged"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn a_version_saved_meanwhile_that_is_newer_than_the_output_is_noted() {
     let w = Work::new();
     let series = w.file("Lead_261201_0900.xlsx", "v1");

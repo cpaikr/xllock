@@ -69,14 +69,31 @@ pub fn status(path: &Path) -> Result<Status, Error> {
     // leftover. The later reading is the one reported.
     let mut staged = leftover_staged(&series)?;
     let lock = lock_state(&series)?;
+    let mut owner_unknown = false;
     for state in [&before, &lock] {
-        if let LockState::Held { holder: Some(h) } = state {
-            staged.retain(|p| p.parent().and_then(|d| d.file_name()).is_none_or(|run| run != h.run_id.as_str()));
+        match state {
+            LockState::Held { holder: Some(h) } => {
+                staged.retain(|p| p.parent().and_then(|d| d.file_name()).is_none_or(|run| run != h.run_id.as_str()));
+            }
+            LockState::Held { holder: None } => owner_unknown = true,
+            LockState::Free => {}
         }
     }
     let ledger_path = series.ledger_path();
     let mut entries = ledger::read(&ledger_path).map_err(Error::io("read", &ledger_path))?;
-    let notices = newest_digest.and_then(|d| unrecorded_newest(&entries, &newest.file, d)).into_iter().collect();
+    let mut notices: Vec<Notice> =
+        newest_digest.and_then(|d| unrecorded_newest(&entries, &newest.file, d)).into_iter().collect();
+    // A run holds the lock but its record could not be read, so which
+    // staged folder is its own is unknown: none is called a leftover.
+    if owner_unknown && !staged.is_empty() {
+        staged.clear();
+        notices.push(Notice {
+            code: "staged_not_listed",
+            message: "a run holds the lock but its holder record could not be read, so staged outputs are not \
+                      listed; run status again"
+                .to_owned(),
+        });
+    }
     let ledger = entries.split_off(entries.len().saturating_sub(LEDGER_TAIL));
     Ok(Status { series, members, lock, open, duplicates_of_newest, staged, ledger, notices })
 }
