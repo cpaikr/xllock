@@ -63,7 +63,8 @@ fn main() -> ExitCode {
         write_stdout(&Envelope::failure("", &failure).render(false));
         return ExitCode::from(failure.exit_code());
     };
-    let pretty = argv.iter().any(|a| a == "--pretty");
+    // Only xllock's own arguments: the child's come after `--`.
+    let pretty = argv.iter().take_while(|a| *a != "--").any(|a| a == "--pretty");
     // Bare `xllock` is exactly `xllock --help`.
     let parse_args = if argv.len() == 1 { vec![argv[0].clone(), "--help".to_owned()] } else { argv.clone() };
     let cli = match Cli::try_parse_from(&parse_args) {

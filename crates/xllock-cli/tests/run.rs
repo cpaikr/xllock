@@ -163,14 +163,14 @@ fn publishes_the_next_version_named_by_the_current_time() {
     // The child's stdout went to stderr; stdout is the document alone.
     assert!(r.stderr.contains("hello from the child"), "{}", r.stderr);
 
-    let ledger = w.ledger("Lead.xlsx");
+    let ledger = w.ledger("lead.xlsx");
     assert_eq!(ledger.len(), 1);
     assert_eq!((ledger[0]["outcome"].as_str(), ledger[0]["output"].as_str()), (Some("published"), Some(output)));
     assert_eq!(ledger[0]["outputSha256"], result["output"]["sha256"]);
     assert_eq!(ledger[0]["baseSha256"].as_str(), Some(sha256_of(&result["base"]["sha256"])));
     // The empty run folder and the holder record are gone.
     assert_eq!(std::fs::read_dir(w.path(".xllock/staging")).unwrap().count(), 0);
-    assert!(!w.path(".xllock/Lead.xlsx.holder.json").exists());
+    assert!(!w.path(".xllock/lead.xlsx.holder.json").exists());
 
     // A second run builds on the first one's output.
     let second = run(&["--series", base.to_str().unwrap(), "--expect-base", output], &["copy-base=+b"]);
@@ -318,7 +318,7 @@ fn killing_the_holder_kills_the_child_and_frees_the_lock() {
     wait_for("the child to die", || can_open_exclusively(&marker));
 
     // The holder record of the killed run is left behind but means nothing.
-    assert!(w.path(".xllock/Lead.xlsx.holder.json").exists());
+    assert!(w.path(".xllock/lead.xlsx.holder.json").exists());
     let s = status(series);
     assert_eq!(s["lock"], serde_json::json!({"held": false}));
     assert_eq!(s["staged"].as_array().unwrap().len(), 1, "{s}");
@@ -340,6 +340,36 @@ fn a_descendant_left_running_is_killed_before_publishing() {
     );
     let output = r.ok()["output"]["file"].as_str().unwrap().to_owned();
     assert_eq!(w.read(&output), "done");
+}
+
+#[test]
+fn a_helper_still_running_after_the_wait_blocks_publishing() {
+    let w = Work::new();
+    let series = w.file("Lead_261201_0900.xlsx", "v1");
+    let (started, marker) = (w.arg("helper started"), w.file("marker", ""));
+    // As if the helper had started before the child was put in its own
+    // job: only xllock's job holds it, so nothing kills it before publish.
+    let mut cmd = command(
+        &["--series", series.to_str().unwrap()],
+        &[
+            "save=done",
+            &format!("spawn=hold={};touch={started};sleep=60000", marker.display()),
+            &format!("wait-for={started}"),
+        ],
+    );
+    cmd.env("XLLOCK_TEST_SKIP_CHILD_JOB", "1");
+    let began = Instant::now();
+    let r = Run::from(cmd.output().unwrap());
+    assert!(began.elapsed() >= Duration::from_secs(5), "waited for the helper first");
+    let details = &r.error("publish_failed")["details"];
+    assert_eq!(details["stillRunning"].as_array().map(Vec::len), Some(1), "{details}");
+    assert!(r.json["error"]["message"].as_str().unwrap().contains("still running"));
+    // Not hashed, not published, left in place.
+    assert_eq!(std::fs::read_to_string(details["staged"].as_str().unwrap()).unwrap(), "done");
+    assert_eq!(w.files(), ["Lead_261201_0900.xlsx", "helper started", "marker"]);
+    assert_eq!(w.ledger("lead.xlsx")[0]["outputSha256"], Value::Null);
+    // The helper died when xllock exited.
+    wait_for("the helper to die", || can_open_exclusively(&marker));
 }
 
 #[test]
@@ -433,7 +463,7 @@ fn a_child_that_fails_after_saving_publishes_nothing_and_leaves_the_staged_file(
     assert_eq!(std::fs::read_to_string(staged).unwrap(), "partial");
     assert!(r.stderr.contains("something broke"));
     assert_eq!(w.files(), ["Lead_261201_0900.xlsx"]);
-    assert_eq!(w.ledger("Lead.xlsx")[0]["outcome"], "child_failed");
+    assert_eq!(w.ledger("lead.xlsx")[0]["outcome"], "child_failed");
 
     let s = status(series);
     assert_eq!(s["lock"]["held"], false);
@@ -462,7 +492,7 @@ fn a_changed_base_is_not_published() {
     assert_ne!(details["sha256Before"], details["sha256After"]);
     assert_eq!(std::fs::read_to_string(details["staged"].as_str().unwrap()).unwrap(), "v1+a");
     assert_eq!(w.files(), ["Lead_261201_0900.xlsx"]);
-    assert_eq!(w.ledger("Lead.xlsx")[0]["outcome"], "base_modified");
+    assert_eq!(w.ledger("lead.xlsx")[0]["outcome"], "base_modified");
 }
 
 #[test]
@@ -474,7 +504,7 @@ fn a_taken_output_name_is_never_overwritten() {
     let output = Path::new(details["output"].as_str().unwrap());
     assert_eq!(std::fs::read_to_string(output).unwrap(), "someone else");
     assert_eq!(std::fs::read_to_string(details["staged"].as_str().unwrap()).unwrap(), "mine");
-    assert_eq!(w.ledger("Lead.xlsx")[0]["outcome"], "publish_failed");
+    assert_eq!(w.ledger("lead.xlsx")[0]["outcome"], "publish_failed");
 }
 
 #[test]
@@ -486,7 +516,7 @@ fn a_child_that_saves_nothing_succeeds_and_publishes_nothing() {
     assert_eq!((result["output"]["published"].as_bool(), &result["output"]["sha256"]), (Some(false), &Value::Null));
     assert_eq!(w.files(), ["Lead_261201_0900.xlsx"]);
     assert_eq!(std::fs::read_dir(w.path(".xllock/staging")).unwrap().count(), 0);
-    assert_eq!(w.ledger("Lead.xlsx")[0]["outcome"], "no_output");
+    assert_eq!(w.ledger("lead.xlsx")[0]["outcome"], "no_output");
 }
 
 #[test]
@@ -514,6 +544,38 @@ fn paths_that_name_no_series() {
         let r = xllock(&["status", "--series", &series]);
         assert_eq!(r.error("no_series")["details"]["reason"], reason);
     }
+}
+
+#[test]
+fn reserved_device_names_are_refused() {
+    let w = Work::new();
+    for name in ["NUL", "CON", "COM1"] {
+        let series = w.arg(&format!("{name}_261201_0900.xlsx"));
+        for args in [vec!["run", "--series", &series, "--", CHILD], vec!["status", "--series", &series]] {
+            let r = xllock(&args);
+            assert_eq!((r.code, r.json["error"]["code"].as_str()), (2, Some("invalid_invocation")), "{name}");
+            assert_eq!(r.json["error"]["details"]["name"], name);
+        }
+    }
+    assert!(!w.path(".xllock").exists());
+}
+
+#[test]
+fn a_directory_at_the_output_path_is_not_a_staged_workbook() {
+    let w = Work::new();
+    let series = w.file("Lead_261201_0900.xlsx", "v1");
+    let series = series.to_str().unwrap();
+    let r = run(&["--series", series], &["mkdir-output"]);
+    assert_eq!(r.ok()["output"]["published"], false);
+    assert_eq!(status(series)["staged"], serde_json::json!([]));
+}
+
+#[test]
+fn a_childs_pretty_flag_is_not_xllocks() {
+    // A usage error: the document stays on one line although the child's
+    // arguments contain --pretty.
+    let r = xllock(&["run", "--", CHILD, "--pretty"]);
+    assert_eq!((r.code, r.json["error"]["code"].as_str()), (2, Some("invalid_invocation")));
 }
 
 #[test]

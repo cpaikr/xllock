@@ -193,10 +193,13 @@ exists. Choices made where the design was silent or ambiguous:
 - **Child failure takes precedence over a changed base**, with
   `details.baseChanged` saying whether the base changed too. A command that
   cannot be started is `child_failed` with a null exit code.
-- **The ledger records only runs that started the child**, with an
-  `outcome` instead of a separate published flag. A newest member unknown to
-  a non-empty ledger gives the `unrecorded_newest` warning; an empty ledger
-  gives none, since the first version is always made outside xllock.
+- **The ledger records only runs that passed the checks**, including a
+  command that could not be started (`child_failed`, null exit code), with
+  an `outcome` instead of a separate published flag. A newest member unknown
+  to a non-empty ledger gives the `unrecorded_newest` warning; an empty
+  ledger gives none, since the first version is always made outside xllock.
+  So the first run after a failed start already warns about a newest member
+  made outside xllock, including the very first version.
 - **The holder record is written at step 2**, once base and output are
   known, so a `locked` refusal in the instant between lock and record names
   no holder.
@@ -209,18 +212,27 @@ exists. Choices made where the design was silent or ambiguous:
   `CARGO_BIN_EXE_*` reaches only the tested package's binaries. M3 ships
   `xllock.exe` alone.
 - **The child inherits xllock's stdin.**
-- **Descendants are killed before publishing**, not only when xllock exits:
-  found in review, a helper left running by the child could otherwise still
-  write the staged output or the base during the checks. The child gets a
-  kill-on-close job of its own, closed when it exits.
+- **Nothing the command started is alive when xllock publishes**, checked
+  rather than assumed: found in review, a helper left running by the child,
+  or started before the child was put in its own job, could otherwise still
+  write the staged output or the base. The child's own kill-on-close job
+  kills promptly; xllock's job must then hold only xllock within 5 seconds,
+  or the run fails with `publish_failed` and the survivors' pids. The
+  process test for a helper outside the child's job uses
+  `XLLOCK_TEST_SKIP_CHILD_JOB`, read only to stage that case.
+- **State files are keyed by the lowercase series name**, so spellings that
+  differ in case share one lock even in a case-sensitive folder, and a
+  series named after a Windows reserved device name is refused (exit 2).
 - **`error.details` is new to the shared contract.** `xldif`'s envelope has
   no such field; recording it as part of contract `1` there, or not, is for
   `xldif` to decide.
 
 Observed while trying it by hand: a child that saves the base unchanged
 publishes a byte-identical copy, and the next run then refuses with
-`ambiguous_latest`. Real Excel saves change bytes, so this matters only for
-copy-only children; see the open decision below.
+`ambiguous_latest`. Whether an Excel save of an unchanged workbook also
+gives identical bytes is *unverified* (no Excel save was observed); if it
+does not, this matters only for copy-only children. See the open decision
+below.
 
 ### M2 - consumer side (next)
 

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use xllock::Error;
-use xllock::error::{ChildFailure, NoSeriesReason};
-use xllock::run::{Finished, Publication, Request};
+use xllock::error::{ChildFailure, NoSeriesReason, PublishBlock};
+use xllock::run::{ChildEnd, Finished, Publication, Request};
 use xllock::series::SeriesRef;
 use xllock::status::{LockState, Status};
 
@@ -57,41 +57,70 @@ fn join_kill_on_close_job() -> Result<&'static win32job::Job, Failure> {
     Ok(Box::leak(Box::new(job)))
 }
 
-/// How long to wait for the descendants a finished child left running to
-/// die before checking and publishing anyway.
+/// How long to wait, after the child exits, for the processes it started
+/// to die and let go of the staged output and the base.
 const DESCENDANTS_GONE: Duration = Duration::from_secs(5);
 
-/// Runs the child to its exit, then kills any descendant it left running, so
-/// nothing writes to the staged output or the base while xllock checks and
-/// publishes. The child is put in a kill-on-close job of its own right after
-/// it starts; a descendant it starts before that is still in xllock's job
-/// (`outer`) and dies when xllock exits.
-fn run_contained(command: &mut Process, outer: &win32job::Job, files: [&Path; 2]) -> std::io::Result<i32> {
+/// Set only by the process tests: do not put the child in a job of its own,
+/// as if it had started a helper before it could be put there.
+const TEST_SKIP_CHILD_JOB: &str = "XLLOCK_TEST_SKIP_CHILD_JOB";
+
+/// Runs the child to its exit and returns once nothing it started is still
+/// running, or with the pids of what still is after [`DESCENDANTS_GONE`].
+///
+/// Right after it starts, the child is put in a kill-on-close job of its
+/// own, closed when it exits, which kills promptly whatever it left running.
+/// A helper it started before that assignment is only in xllock's job
+/// (`outer`). Either way, publishing waits until `outer` holds no process
+/// but xllock itself, checked rather than assumed. Killing is asynchronous
+/// and a killed process leaves its job before its handles close, so the
+/// wait also covers `files` (the staged output and the base) being held.
+fn run_contained(command: &mut Process, outer: &win32job::Job, files: [&Path; 2]) -> ChildEnd {
+    let not_started = |exit| ChildEnd { exit: Err(exit), still_running: Vec::new() };
     let mut info = win32job::ExtendedLimitInfo::new();
     info.limit_kill_on_job_close();
-    let job = win32job::Job::create_with_limit_info(&info).map_err(std::io::Error::other)?;
-    let mut child = command.spawn()?;
-    if let Err(e) = job.assign_process(child.as_raw_handle() as isize) {
+    let job = match win32job::Job::create_with_limit_info(&info) {
+        Ok(job) => job,
+        Err(e) => return not_started(std::io::Error::other(e)),
+    };
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => return not_started(e),
+    };
+    if std::env::var_os(TEST_SKIP_CHILD_JOB).is_none()
+        && let Err(e) = job.assign_process(child.as_raw_handle() as isize)
+    {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(std::io::Error::other(format!("could not contain the command in a job: {e}")));
+        return not_started(std::io::Error::other(format!("could not contain the command in a job: {e}")));
     }
-    let status = child.wait();
-    let left = job.query_process_id_list().unwrap_or_default();
-    // Closing the job kills whatever the child left running, but not at
-    // once: a killed process leaves the job before its handles are closed.
-    // So wait until those processes have left xllock's own job and no
-    // longer hold the staged output or the base.
+    let exit = child.wait().map(|s| s.code().expect("a Windows process always has an exit code"));
+    // Whether closing the job has anything to kill; an error counts as yes.
+    let left_running = job.query_process_id_list().map_or(true, |pids| !pids.is_empty());
     drop(job);
-    let deadline = std::time::Instant::now() + DESCENDANTS_GONE;
-    let still_there = || {
-        outer.query_process_id_list().is_ok_and(|now| now.iter().any(|pid| left.contains(pid)))
-            || files.iter().any(|f| xllock::probe::open_elsewhere(f).unwrap_or(false))
+
+    let me = std::process::id();
+    let survivors = || -> Vec<u32> {
+        // A job that cannot be queried is treated as holding an unknown
+        // process: publishing waits and then refuses rather than assume.
+        outer.query_process_id_list().map_or_else(
+            |_| vec![0],
+            |pids| pids.into_iter().filter_map(|p| u32::try_from(p).ok()).filter(|p| *p != me).collect(),
+        )
     };
-    while !left.is_empty() && std::time::Instant::now() < deadline && still_there() {
+    let deadline = std::time::Instant::now() + DESCENDANTS_GONE;
+    let mut waited_for_any = left_running;
+    loop {
+        let still_running = survivors();
+        // Files are waited on only after something had to be killed, so a
+        // person opening the base does not delay every run.
+        waited_for_any |= !still_running.is_empty();
+        let held = waited_for_any && files.iter().any(|f| xllock::probe::open_elsewhere(f).unwrap_or(false));
+        if (still_running.is_empty() && !held) || std::time::Instant::now() >= deadline {
+            return ChildEnd { exit, still_running };
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
-    status.map(|s| s.code().expect("a Windows process always has an exit code"))
 }
 
 fn run_child(args: RunArgs) -> Result<Output, Failure> {
@@ -203,10 +232,17 @@ fn failure(e: &Error) -> Failure {
             "sha256After": after,
             "staged": opt_path(staged.as_deref()),
         }),
-        Error::PublishFailed { staged, output, .. } => json!({"staged": path(staged), "output": path(output)}),
+        Error::PublishFailed { staged, output, cause } => {
+            let still_running = match cause {
+                PublishBlock::StillRunning { pids } => json!(pids),
+                PublishBlock::Io(_) => json!([]),
+            };
+            json!({"staged": path(staged), "output": path(output), "stillRunning": still_running})
+        }
+        Error::ReservedName { name } => json!({"name": name}),
         Error::InvalidBase { base } => json!({"base": base}),
         Error::Io { path: p, .. } => json!({"path": path(p)}),
     };
-    let usage = matches!(e, Error::InvalidBase { .. });
+    let usage = matches!(e, Error::InvalidBase { .. } | Error::ReservedName { .. });
     Failure::new(e.code().as_str(), e.message(), e.hint().map(str::to_owned), details, usage)
 }

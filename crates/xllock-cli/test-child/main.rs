@@ -11,6 +11,7 @@
 //! - `wait-for=PATH`: wait until PATH exists (at most 30 seconds)
 //! - `hold=PATH`: open PATH with no sharing until the process ends
 //! - `hold-output`: the same for `XLLOCK_OUTPUT`
+//! - `mkdir-output`: create a folder at `XLLOCK_OUTPUT`
 //! - `spawn=STEP;STEP…`: start another test child with those steps, not
 //!   waiting for it
 //! - `sleep=MS`, `print=TEXT` (stdout), `eprint=TEXT` (stderr), `exit=CODE`
@@ -62,6 +63,7 @@ fn main() {
                 }
             }
             "hold" => held.push(OpenOptions::new().read(true).write(true).share_mode(0).open(value).unwrap()),
+            "mkdir-output" => std::fs::create_dir(var("XLLOCK_OUTPUT")).unwrap(),
             "hold-output" => {
                 held.push(OpenOptions::new().read(true).write(true).share_mode(0).open(var("XLLOCK_OUTPUT")).unwrap());
             }

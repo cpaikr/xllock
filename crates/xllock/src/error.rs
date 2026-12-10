@@ -95,11 +95,15 @@ pub enum Error {
         after: Option<Digest>,
         staged: Option<PathBuf>,
     },
-    /// The staged output could not be moved to the output name.
+    /// The staged output was not moved to the output name.
     PublishFailed {
         staged: PathBuf,
         output: PathBuf,
-        source: std::io::Error,
+        cause: PublishBlock,
+    },
+    /// The series name is a Windows reserved device name.
+    ReservedName {
+        name: String,
     },
     /// `--base` names no member of the series.
     InvalidBase {
@@ -112,6 +116,17 @@ pub enum Error {
     },
 }
 
+/// Why a staged output was not published.
+#[derive(Debug)]
+pub enum PublishBlock {
+    /// Hashing or moving it failed: the name is taken, or a program holds
+    /// the file open.
+    Io(std::io::Error),
+    /// Processes the command started were still running after the wait, so
+    /// the staged output could still change; it was not hashed.
+    StillRunning { pids: Vec<u32> },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoSeriesReason {
     NotStamped,
@@ -120,12 +135,19 @@ pub enum NoSeriesReason {
     NoLaterStamp,
 }
 
-impl From<NotASeries> for NoSeriesReason {
-    fn from(reason: NotASeries) -> Self {
-        match reason {
-            NotASeries::NotStamped => Self::NotStamped,
-            NotASeries::NoMembers => Self::NoMembers,
-        }
+impl Error {
+    /// The error for a path that names no usable series.
+    pub fn not_a_series(path: &std::path::Path, reason: NotASeries) -> Self {
+        let reason = match reason {
+            NotASeries::NotStamped => NoSeriesReason::NotStamped,
+            NotASeries::NoMembers => NoSeriesReason::NoMembers,
+            NotASeries::ReservedName => {
+                let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = name.split('_').next().unwrap_or_default().to_owned();
+                return Self::ReservedName { name };
+            }
+        };
+        Self::NoSeries { path: path.to_path_buf(), reason }
     }
 }
 
@@ -145,7 +167,7 @@ impl Error {
             Self::ChildFailed { .. } => ErrorCode::ChildFailed,
             Self::BaseModified { .. } => ErrorCode::BaseModified,
             Self::PublishFailed { .. } => ErrorCode::PublishFailed,
-            Self::InvalidBase { .. } => ErrorCode::InvalidInvocation,
+            Self::InvalidBase { .. } | Self::ReservedName { .. } => ErrorCode::InvalidInvocation,
             Self::Io { .. } => ErrorCode::IoError,
         }
     }
@@ -163,9 +185,7 @@ impl Error {
                 );
                 format!("the series is locked by {who}; waited {:.1} s", waited.as_secs_f64())
             }
-            Self::BaseMoved { expected, base } => {
-                format!("the newest version is {base}, not {expected}")
-            }
+            Self::BaseMoved { expected, base } => format!("the resolved base is {base}, not {expected}"),
             Self::OpenElsewhere { open } => {
                 let files: Vec<String> = open
                     .iter()
@@ -196,8 +216,18 @@ impl Error {
                 Some(_) => format!("{base} changed while the command ran; nothing was published"),
                 None => format!("{base} could not be read after the command ran; nothing was published"),
             },
-            Self::PublishFailed { output, source, .. } => {
+            Self::PublishFailed { output, cause: PublishBlock::Io(source), .. } => {
                 format!("could not move the output to {}: {source}", output.display())
+            }
+            Self::PublishFailed { cause: PublishBlock::StillRunning { pids }, .. } => {
+                let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+                format!(
+                    "processes the command started are still running (pid {}); the output was not published",
+                    pids.join(", ")
+                )
+            }
+            Self::ReservedName { name } => {
+                format!("the series name {name} is a Windows reserved device name; xllock refuses it")
             }
             Self::InvalidBase { base } => format!("--base {base} is not an existing version of the series"),
             Self::Io { action, path, source } => format!("could not {action} {}: {source}", path.display()),
@@ -218,6 +248,7 @@ impl Error {
             Self::BaseModified { .. } => "tell the person; the base may need restoring from a backup",
             Self::PublishFailed { .. } => "make sure the command closed its output and the name is free, then retry",
             Self::InvalidBase { .. } => "pass the file name of an existing version of the same series",
+            Self::ReservedName { .. } => "rename the workbook series; names such as CON, NUL, or COM1 are not allowed",
             Self::Io { .. } => return None,
         })
     }

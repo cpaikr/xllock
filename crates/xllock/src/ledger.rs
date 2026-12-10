@@ -1,6 +1,6 @@
 //! `.xllock/<series>.jsonl`: one line per run that started its child.
 
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -48,10 +48,23 @@ impl Entry {
 }
 
 pub fn append(path: &Path, entry: &Entry) -> std::io::Result<()> {
-    let mut line = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
+    let mut file = std::fs::OpenOptions::new().read(true).create(true).append(true).open(path)?;
+    // An earlier append that was cut short left no newline; start a new
+    // line so this entry is not joined to the fragment and lost with it.
+    let mut line = Vec::new();
+    if file.metadata()?.len() > 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            line.push(b'\n');
+        }
+    }
+    line.extend(serde_json::to_vec(entry).map_err(std::io::Error::other)?);
     line.push(b'\n');
-    // One write per line; appends are serialized by the series lock.
-    std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(&line)
+    // One write per line, always at the end; appends are serialized by the
+    // series lock.
+    file.write_all(&line)
 }
 
 /// Every entry that parses, oldest first. A missing ledger is empty; a line
@@ -83,5 +96,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].output, "Lead_261210_1601.xlsx");
+    }
+
+    #[test]
+    fn an_append_after_a_cut_short_line_starts_its_own_line() {
+        let dir = std::env::temp_dir().join(format!("xllock-ledger-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lead.xlsx.jsonl");
+        std::fs::write(&path, r#"{"finishedAt":"2026-12-10T12:00:00Z","runId":"#).unwrap();
+        let entry = super::Entry {
+            finished_at: "2026-12-10T12:01:00Z".parse().unwrap(),
+            run_id: "r".to_owned(),
+            holder: None,
+            pid: 1,
+            base: "Lead_261210_1600.xlsx".to_owned(),
+            base_sha256: crate::Digest::of_file(&path).unwrap(),
+            output: "Lead_261210_1601.xlsx".to_owned(),
+            outcome: super::Outcome::Published,
+            output_sha256: None,
+            child_exit_code: Some(0),
+        };
+        super::append(&path, &entry).unwrap();
+        super::append(&path, &entry).unwrap();
+        let entries = super::read(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(entries, [entry.clone(), entry]);
+        assert_eq!(text.lines().count(), 3, "{text}");
     }
 }

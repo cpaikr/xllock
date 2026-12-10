@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::digest::Digest;
-use crate::error::{ChildFailure, Error, NoSeriesReason};
+use crate::error::{ChildFailure, Error, NoSeriesReason, PublishBlock};
 use crate::ledger::{self, Entry, Outcome};
 use crate::lock::{HolderFile, HolderRecord, SeriesLock};
 use crate::series::SeriesRef;
@@ -53,6 +53,16 @@ pub struct Finished {
     pub notices: Vec<Notice>,
 }
 
+/// How the child ended, as the caller saw it.
+#[derive(Debug)]
+pub struct ChildEnd {
+    /// Its exit code, or why it could not be started.
+    pub exit: Result<i32, std::io::Error>,
+    /// Processes it started that were still running when the caller
+    /// stopped waiting for them. Any blocks publishing.
+    pub still_running: Vec<u32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Publication {
     /// The staged output was moved to the output name.
@@ -73,8 +83,8 @@ fn same_name(a: &str, b: &str) -> bool {
 /// while a member is open elsewhere, refuse an ambiguous latest. The local
 /// time once the lock is held names the output and the run.
 pub fn begin(request: Request) -> Result<Prepared, Error> {
-    let series = SeriesRef::from_path(&request.series)
-        .map_err(|reason| Error::NoSeries { path: request.series.clone(), reason: reason.into() })?;
+    let series =
+        SeriesRef::from_path(&request.series).map_err(|reason| Error::not_a_series(&request.series, reason))?;
     let chosen = request.base.as_deref().map(file_name);
     if let Some(chosen) = chosen
         && !(series.admits(chosen) && series.dir().join(chosen).is_file())
@@ -182,15 +192,19 @@ impl Prepared {
     }
 
     /// Steps 7-8 of `run`: given how the child ended, publish the staged
-    /// output only when the child exited zero, the base is unchanged, and
-    /// the output exists; then append to the ledger and release the lock.
-    /// A staged output that is not published stays where it is.
-    pub fn finish(self, child: Result<i32, std::io::Error>) -> Result<Finished, Error> {
+    /// output only when the child exited zero, the base is unchanged, the
+    /// output exists, and nothing the child started is still running; then
+    /// append to the ledger and release the lock. A staged output that is
+    /// not published stays where it is.
+    pub fn finish(self, child: ChildEnd) -> Result<Finished, Error> {
+        let ChildEnd { exit: child, still_running } = child;
         let staged = self.record.staged.clone();
         let base = self.base_path();
         let output = self.output_path();
         let staged_exists = staged.is_file();
-        let staged_digest = staged_exists.then(|| Digest::of_file(&staged));
+        // A staged output that a surviving process may still change is not
+        // hashed: its digest would not describe what stays on disk.
+        let staged_digest = (staged_exists && still_running.is_empty()).then(|| Digest::of_file(&staged));
         let output_sha256 = staged_digest.as_ref().and_then(|d| d.as_ref().ok().copied());
         let base_after = Digest::of_file(&base).ok();
         let base_changed = base_after != Some(self.base_digest);
@@ -213,16 +227,27 @@ impl Prepared {
                 after: base_after,
                 staged: staged_exists.then(|| staged.clone()),
             }),
+            Ok(_) if staged_exists && !still_running.is_empty() => Err(Error::PublishFailed {
+                staged: staged.clone(),
+                output: output.clone(),
+                cause: PublishBlock::StillRunning { pids: still_running },
+            }),
             Ok(_) => match staged_digest {
                 None => Ok(Publication::NoOutput),
                 // A file that cannot be read is held open by some program,
                 // which would make the move fail too.
-                Some(Err(source)) => {
-                    Err(Error::PublishFailed { staged: staged.clone(), output: output.clone(), source })
-                }
+                Some(Err(source)) => Err(Error::PublishFailed {
+                    staged: staged.clone(),
+                    output: output.clone(),
+                    cause: PublishBlock::Io(source),
+                }),
                 Some(Ok(digest)) => match renamore::rename_exclusive(&staged, &output) {
                     Ok(()) => Ok(Publication::Published { digest }),
-                    Err(source) => Err(Error::PublishFailed { staged: staged.clone(), output: output.clone(), source }),
+                    Err(source) => Err(Error::PublishFailed {
+                        staged: staged.clone(),
+                        output: output.clone(),
+                        cause: PublishBlock::Io(source),
+                    }),
                 },
             },
         };

@@ -147,6 +147,17 @@ pub enum NotASeries {
     NotStamped,
     /// The folder holds no member of the series.
     NoMembers,
+    /// The series name is a Windows reserved device name (`NUL`, `COM1`…).
+    ReservedName,
+}
+
+/// Windows reserved device names, which xllock refuses as series names.
+fn reserved_device_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"]
+            .iter()
+            .any(|prefix| upper.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit()))
 }
 
 impl SeriesRef {
@@ -157,6 +168,9 @@ impl SeriesRef {
         let file = path.file_name().and_then(|f| f.to_str()).ok_or(NotASeries::NotStamped)?;
         let parsed = parse(file).ok().flatten().ok_or(NotASeries::NotStamped)?;
         let dir = path.parent().ok_or(NotASeries::NotStamped)?.to_path_buf();
+        if reserved_device_name(&parsed.name) {
+            return Err(NotASeries::ReservedName);
+        }
         Ok(Self { dir, name: parsed.name, extension: parsed.extension })
     }
 
@@ -172,9 +186,11 @@ impl SeriesRef {
         &self.extension
     }
 
-    /// `Lead.xlsx`: the series' name for its files under `.xllock/`.
+    /// `lead.xlsx`: the series' name for its files under `.xllock/`,
+    /// lowercase because membership ignores case, so every spelling of the
+    /// series takes the same lock even in a case-sensitive folder.
     pub fn key(&self) -> String {
-        format!("{}.{}", self.name, self.extension)
+        format!("{}.{}", self.name.to_lowercase(), self.extension)
     }
 
     /// The `.xllock/` folder beside the members.
@@ -326,11 +342,24 @@ mod tests {
     #[test]
     fn a_path_names_its_series_whether_or_not_it_exists() {
         let s = SeriesRef::from_path(Path::new(r"C:\work\Lead_261210_1600.xlsx")).unwrap();
-        assert_eq!((s.dir(), s.key().as_str()), (Path::new(r"C:\work"), "Lead.xlsx"));
+        assert_eq!((s.dir(), s.key().as_str()), (Path::new(r"C:\work"), "lead.xlsx"));
+        assert_eq!(SeriesRef::from_path(Path::new(r"C:\work\LEAD_261210_1600.xlsx")).unwrap().key(), "lead.xlsx");
         assert!(s.admits("lead_261211_0900.xlsx"));
         assert!(!s.admits("Lead_261211_0900.xlsm") && !s.admits("~$Lead_261210_1600.xlsx"));
         for bad in [r"C:\work\Lead.xlsx", r"C:\work\Lead_261210_1600.csv", r"C:\work\~$Lead_261210_1600.xlsx"] {
             assert_eq!(SeriesRef::from_path(Path::new(bad)), Err(NotASeries::NotStamped), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reserved_device_names_are_refused() {
+        for name in ["NUL", "nul", "CON", "Prn", "AUX", "COM1", "com0", "LPT9"] {
+            let path = format!(r"C:\work\{name}_261210_1600.xlsx");
+            assert_eq!(SeriesRef::from_path(Path::new(&path)), Err(NotASeries::ReservedName), "{name}");
+        }
+        for name in ["NULL", "CONSOLE", "COM10", "LPT", "COMA", "Lead_NUL"] {
+            let path = format!(r"C:\work\{name}_261210_1600.xlsx");
+            assert!(SeriesRef::from_path(Path::new(&path)).is_ok(), "{name}");
         }
     }
 }

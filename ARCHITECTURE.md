@@ -125,19 +125,31 @@ series is an invalid invocation (exit status 2). Then, in order:
    path), and `XLLOCK_SERIES_DIR` (absolute paths) in its environment and
    xllock's stdin. The child's stdout and stderr both go to xllock's stderr,
    so stdout stays one JSON document. A command that cannot be started is
-   `child_failed` with no exit code. Right after it starts, the child is
-   also put into a kill-on-close job of its own; when it exits, closing that
-   job kills any descendant it left running, and xllock waits (up to 5
-   seconds) until those processes are gone and no longer hold the staged
-   output or the base, so nothing changes them while xllock checks and
-   publishes. A descendant started before that assignment stays only in
-   xllock's job and dies when xllock exits. An Excel started over COM is not
-   a descendant; see "What the lock does not cover".
+   `child_failed` with no exit code.
+
+   **No descendant is alive when xllock publishes.** Right after it starts,
+   the child is put into a kill-on-close job of its own, and closing that job
+   when the child exits kills whatever it left running. Then xllock waits, up
+   to 5 seconds, until its own job holds no process but xllock itself. This
+   is checked, not assumed, so it also covers a helper the child started
+   before it was put in its job, which only xllock's job holds. When
+   something had to be killed, the wait also lasts until nothing holds the
+   staged output or the base, because a killed process leaves its job before
+   its handles close. If a process the command started is still running at
+   the deadline, xllock does not hash or publish the staged output: the run
+   fails with `publish_failed`, the staged file stays, and `details.stillRunning`
+   lists the pids. They die when xllock exits. Launched with an inherited
+   console, `CREATE_NO_WINDOW`, `DETACHED_PROCESS`, or `CREATE_NEW_CONSOLE`,
+   with the test child, PowerShell 7, and `cmd` as children, xllock's job
+   held no process but xllock once the child had exited (no console host
+   left behind). The limit is a process outside the job, such as an Excel
+   started over COM; see "What the lock does not cover".
 7. **Publish.** In this order of precedence: a child that exited non-zero or
    did not start is `child_failed` (the details say whether the base also
    changed); a base whose SHA-256 changed or that can no longer be read is
    `base_modified`; a child that exited zero without saving publishes
-   nothing and succeeds. Otherwise xllock hashes the staged output and moves
+   nothing and succeeds; a staged output with a process the command started
+   still running is `publish_failed` without being hashed. Otherwise xllock hashes the staged output and moves
    it to the output name with `renamore::rename_exclusive`, a same-volume
    `MoveFileExW` without the replace flag. It fails if the name is taken and
    while any program still has the staged file open; both, and a staged
@@ -155,15 +167,21 @@ A refusal in steps 1-5 runs no child and writes no ledger line. A panic
 inside xllock unwinds through the guards that remove the holder record and
 release the lock, and is reported as `internal_error`.
 
-The lock is held by the `xllock run` process for exactly as long as the
-child runs. There is no separate acquire and release: a caller that forgets
+The lock is held by the `xllock run` process from step 1 to step 8:
+preparation, the child, publication, and recording, so a waiting caller
+also waits out the hashing and the wait for descendants after the child
+exits. There is no separate acquire and release: a caller that forgets
 to release, times out, or is killed cannot leave the series locked, because
 the operating system drops the lock with the process.
 
 ## Files under `.xllock/`
 
-All live in `.xllock/` inside the series folder, keyed by the series name
-as the `--series` path spells it and the lowercase extension (`Lead.xlsx`).
+All live in `.xllock/` inside the series folder, keyed by the lowercase
+series name and extension (`lead.xlsx` for `Lead_261210_1600.xlsx`), so
+every spelling of a series takes the same lock, as membership ignores case.
+A series whose name is a Windows reserved device name (`CON`, `PRN`, `AUX`,
+`NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, in any case) is refused as an invalid
+invocation by `run` and `status`.
 
 - **Lock.** An exclusive operating-system file lock on
   `.xllock/<series>.lock` (std `File::try_lock`, no `unsafe`). The operating
@@ -179,11 +197,14 @@ as the `--series` path spells it and the lowercase extension (`Lead.xlsx`).
 - **Staging.** `.xllock/staging/<run id>/`, one folder per run. xllock never
   deletes a staged workbook; `status` lists the ones failed runs left
   behind.
-- **Ledger.** `.xllock/<series>.jsonl`, one line per run that started its
-  child: finish time, run id, holder label, pid, base and its SHA-256,
+- **Ledger.** `.xllock/<series>.jsonl`, one line per run that got past the
+  checks of steps 1-5, including a command that could not be started
+  (`child_failed`, null exit code): finish time, run id, holder label, pid, base and its SHA-256,
   output name, outcome (`published`, `no_output`, `child_failed`,
   `base_modified`, `publish_failed`), the staged output's SHA-256 when there
-  was one, and the child's exit code. Lines that do not parse are skipped.
+  was one and it was hashed, and the child's exit code. Lines that do not
+  parse are skipped, and an append after a line that was cut short starts a
+  new line first.
   When the ledger has entries but none published the newest member with its
   current bytes, that member was saved outside xllock, usually by the
   person; `run` and `status` report it as an `unrecorded_newest` warning and
@@ -216,13 +237,15 @@ and two harnesses would then not see the same lock.
 `xllock status --series <path of any version>` reports the members and the
 newest, the lock (`held`, and the holder record while held), members open
 elsewhere with their owners, the ambiguous-latest condition, staged outputs
-of this series left by runs other than the one holding the lock, and the
-last 10 ledger entries. It holds the lock only for the instant it takes to
+of this series (regular files only) left by runs other than one holding the
+lock before or after the staging scan, and the last 10 ledger entries. The
+lock reported is the one read after the scan; a run folder that disappears
+during the scan is skipped. It holds the lock only for the instant it takes to
 test it, so a `run` polling at that instant retries 100 ms later, and a
 `run --wait 0` at that instant fails with `locked`. A newest
 member held open without read sharing cannot be hashed, so the ambiguity and
-ledger checks are skipped for it. It fails only with `no_series` or
-`io_error`.
+ledger checks are skipped for it. It fails only with `no_series`,
+`invalid_invocation` (a reserved name), or `io_error`.
 
 ## Process contract
 
@@ -249,8 +272,8 @@ Follows the automation-facing contract of `xldif` (version `1`).
   | `no_series` | Path names no stamped workbook series | `path`, `reason` (`not_stamped`, `no_members`, `no_later_stamp`) | Fix the path |
   | `child_failed` | The child exited non-zero or did not start | `exitCode` (null if not started), `staged`, `baseChanged` | Read the child's output; nothing was published |
   | `base_modified` | The base's bytes changed while the child ran | `base`, `sha256Before`, `sha256After`, `staged` | Nothing was published; tell the person, the base may need restoring |
-  | `publish_failed` | The staged output could not be moved into the series | `staged`, `output` | Usually the child left it open or the name was taken; close it and retry |
-  | `invalid_invocation` | Arguments do not parse, or `--base` names no member (exit 2) | `base` for `--base` | Fix the invocation |
+  | `publish_failed` | The staged output was not moved into the series | `staged`, `output`, `stillRunning` (pids, empty unless that was the cause) | The child left it open, the name was taken, or processes it started outlived the wait; close them and retry |
+  | `invalid_invocation` | Arguments do not parse, `--base` names no member, or the series name is a reserved device name (exit 2) | `base` or `name` | Fix the invocation |
   | `io_error` | The file system refused something xllock needs | `path` | Report it |
   | `internal_error` | A bug in xllock | none | Report it |
 
