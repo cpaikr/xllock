@@ -152,12 +152,15 @@ pub enum NotASeries {
 }
 
 /// Windows reserved device names, which xllock refuses as series names.
+/// The port number may also be a superscript one, two, or three.
 fn reserved_device_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
+    let port_digit = |n: &str| {
+        let mut chars = n.chars();
+        matches!((chars.next(), chars.next()), (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None))
+    };
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"]
-            .iter()
-            .any(|prefix| upper.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit()))
+        || ["COM", "LPT"].iter().any(|prefix| upper.strip_prefix(prefix).is_some_and(port_digit))
 }
 
 impl SeriesRef {
@@ -353,11 +356,11 @@ mod tests {
 
     #[test]
     fn reserved_device_names_are_refused() {
-        for name in ["NUL", "nul", "CON", "Prn", "AUX", "COM1", "com0", "LPT9"] {
+        for name in ["NUL", "nul", "CON", "Prn", "AUX", "COM1", "com0", "LPT9", "COM\u{b9}", "com\u{b2}", "LPT\u{b3}"] {
             let path = format!(r"C:\work\{name}_261210_1600.xlsx");
             assert_eq!(SeriesRef::from_path(Path::new(&path)), Err(NotASeries::ReservedName), "{name}");
         }
-        for name in ["NULL", "CONSOLE", "COM10", "LPT", "COMA", "Lead_NUL"] {
+        for name in ["NULL", "CONSOLE", "COM10", "LPT", "COMA", "COM\u{2074}", "COM1\u{b9}", "Lead_NUL"] {
             let path = format!(r"C:\work\{name}_261210_1600.xlsx");
             assert!(SeriesRef::from_path(Path::new(&path)).is_ok(), "{name}");
         }

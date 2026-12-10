@@ -180,7 +180,8 @@ All live in `.xllock/` inside the series folder, keyed by the lowercase
 series name and extension (`lead.xlsx` for `Lead_261210_1600.xlsx`), so
 every spelling of a series takes the same lock, as membership ignores case.
 A series whose name is a Windows reserved device name (`CON`, `PRN`, `AUX`,
-`NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, in any case) is refused as an invalid
+`NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, in any case, and `COM` or `LPT` followed
+by a superscript 1, 2, or 3) is refused as an invalid
 invocation by `run` and `status`.
 
 - **Lock.** An exclusive operating-system file lock on
