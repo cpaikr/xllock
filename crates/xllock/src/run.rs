@@ -1,0 +1,266 @@
+//! The `run` sequence around the child: [`begin`] takes the lock and
+//! checks, the caller runs the child, [`Prepared::finish`] publishes and
+//! releases.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::digest::Digest;
+use crate::error::{ChildFailure, Error, NoSeriesReason};
+use crate::ledger::{self, Entry, Outcome};
+use crate::lock::{HolderFile, HolderRecord, SeriesLock};
+use crate::series::SeriesRef;
+use crate::stamp::Stamp;
+use crate::{Notice, duplicates_of, open_members, unrecorded_newest};
+
+#[derive(Debug, Clone)]
+pub struct Request {
+    /// Any version of the series.
+    pub series: PathBuf,
+    /// The version the caller planned against.
+    pub expect_base: Option<String>,
+    /// The base the caller chose to settle `ambiguous_latest`.
+    pub base: Option<String>,
+    pub wait: Duration,
+    pub holder: Option<String>,
+}
+
+/// A run whose checks passed: the lock is held, the holder record is
+/// written, and the staging folder exists. Dropping it without
+/// [`Prepared::finish`] releases the lock and records nothing.
+#[derive(Debug)]
+pub struct Prepared {
+    series: SeriesRef,
+    record: HolderRecord,
+    base_digest: Digest,
+    waited: Duration,
+    notices: Vec<Notice>,
+    // Dropped in this order: the record goes before the lock is released.
+    holder_file: HolderFile,
+    lock: SeriesLock,
+}
+
+/// A run whose child exited zero and whose base is unchanged.
+#[derive(Debug)]
+pub struct Finished {
+    pub series: SeriesRef,
+    pub record: HolderRecord,
+    pub base_digest: Digest,
+    pub publication: Publication,
+    pub waited: Duration,
+    pub notices: Vec<Notice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Publication {
+    /// The staged output was moved to the output name.
+    Published { digest: Digest },
+    /// The child saved nothing.
+    NoOutput,
+}
+
+fn file_name(arg: &str) -> &str {
+    Path::new(arg).file_name().and_then(|f| f.to_str()).unwrap_or(arg)
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// Steps 1-5 of `run`: lock, resolve, check the caller's expectation, refuse
+/// while a member is open elsewhere, refuse an ambiguous latest. `now` names
+/// the output and the run.
+pub fn begin(request: Request, now: &jiff::Zoned) -> Result<Prepared, Error> {
+    let series = SeriesRef::from_path(&request.series)
+        .map_err(|reason| Error::NoSeries { path: request.series.clone(), reason: reason.into() })?;
+    let chosen = request.base.as_deref().map(file_name);
+    if let Some(chosen) = chosen
+        && !(series.admits(chosen) && series.dir().join(chosen).is_file())
+    {
+        return Err(Error::InvalidBase { base: chosen.to_owned() });
+    }
+
+    let started = Instant::now();
+    let lock_path = series.lock_path();
+    let lock =
+        SeriesLock::acquire(&lock_path, request.wait).map_err(Error::io("lock", &lock_path))?.ok_or_else(|| {
+            Error::Locked { waited: started.elapsed(), holder: HolderRecord::read(&series.holder_path()).map(Box::new) }
+        })?;
+    let waited = started.elapsed();
+
+    let members = series.members().map_err(Error::io("list", series.dir()))?;
+    let Some((newest, older)) = members.split_last() else {
+        return Err(Error::NoSeries { path: request.series, reason: NoSeriesReason::NoMembers });
+    };
+    let base = match chosen {
+        Some(chosen) => members
+            .iter()
+            .find(|m| same_name(&m.file, chosen))
+            .ok_or_else(|| Error::InvalidBase { base: chosen.to_owned() })?,
+        None => newest,
+    };
+    // The output must be newer than every member, not only the base.
+    let next = match Stamp::from_civil(now.datetime()) {
+        Some(now) => Stamp::next_after(newest.stamp, now),
+        None => newest.stamp.next_minute(),
+    }
+    .ok_or(Error::NoSeries { path: request.series.clone(), reason: NoSeriesReason::NoLaterStamp })?;
+    let output = base.with_stamp(next);
+    let run_id = format!("{}-{:03}-{}", now.strftime("%Y%m%d-%H%M%S"), now.millisecond(), std::process::id());
+    let staged = series.staging_dir().join(&run_id).join(&output);
+    let record = HolderRecord {
+        label: request.holder,
+        pid: std::process::id(),
+        run_id,
+        started_at: now.timestamp(),
+        base: base.file.clone(),
+        output,
+        staged,
+    };
+    let holder_path = series.holder_path();
+    let holder_file = HolderFile::write(holder_path.clone(), &record).map_err(Error::io("write", holder_path))?;
+
+    if let Some(expected) = request.expect_base.as_deref().map(file_name)
+        && !same_name(expected, &base.file)
+    {
+        return Err(Error::BaseMoved { expected: expected.to_owned(), base: base.file.clone() });
+    }
+
+    let open = open_members(series.dir(), &members)?;
+    if !open.is_empty() {
+        return Err(Error::OpenElsewhere { open });
+    }
+
+    let newest_path = series.dir().join(&newest.file);
+    let newest_digest = Digest::of_file(&newest_path).map_err(Error::io("hash", &newest_path))?;
+    if chosen.is_none() {
+        let duplicates = duplicates_of(series.dir(), newest, newest_digest, older)?;
+        if !duplicates.is_empty() {
+            return Err(Error::AmbiguousLatest { newest: newest.file.clone(), duplicates });
+        }
+    }
+    let base_digest = if std::ptr::eq(base, newest) {
+        newest_digest
+    } else {
+        let path = series.dir().join(&base.file);
+        Digest::of_file(&path).map_err(Error::io("hash", &path))?
+    };
+
+    let ledger_path = series.ledger_path();
+    let entries = ledger::read(&ledger_path).map_err(Error::io("read", &ledger_path))?;
+    let notices = unrecorded_newest(&entries, &newest.file, newest_digest).into_iter().collect();
+
+    let run_dir = record.staged.parent().expect("the staged output is inside its run folder");
+    std::fs::create_dir_all(run_dir).map_err(Error::io("create", run_dir))?;
+
+    Ok(Prepared { series, record, base_digest, waited, notices, holder_file, lock })
+}
+
+impl Prepared {
+    pub fn series(&self) -> &SeriesRef {
+        &self.series
+    }
+
+    pub fn record(&self) -> &HolderRecord {
+        &self.record
+    }
+
+    pub fn base_path(&self) -> PathBuf {
+        self.series.dir().join(&self.record.base)
+    }
+
+    pub fn output_path(&self) -> PathBuf {
+        self.series.dir().join(&self.record.output)
+    }
+
+    /// Where the child saves: `XLLOCK_OUTPUT`.
+    pub fn staged_path(&self) -> &Path {
+        &self.record.staged
+    }
+
+    /// Steps 7-8 of `run`: given how the child ended, publish the staged
+    /// output only when the child exited zero, the base is unchanged, and
+    /// the output exists; then append to the ledger and release the lock.
+    /// A staged output that is not published stays where it is.
+    pub fn finish(self, child: Result<i32, std::io::Error>, now: jiff::Timestamp) -> Result<Finished, Error> {
+        let staged = self.record.staged.clone();
+        let base = self.base_path();
+        let output = self.output_path();
+        let staged_exists = staged.is_file();
+        let staged_digest = staged_exists.then(|| Digest::of_file(&staged));
+        let output_sha256 = staged_digest.as_ref().and_then(|d| d.as_ref().ok().copied());
+        let base_after = Digest::of_file(&base).ok();
+        let base_changed = base_after != Some(self.base_digest);
+        let exit_code = child.as_ref().ok().copied();
+
+        let result = match child {
+            Err(source) => Err(Error::ChildFailed {
+                child: ChildFailure::NotStarted { source },
+                staged: staged_exists.then(|| staged.clone()),
+                base_changed,
+            }),
+            Ok(code) if code != 0 => Err(Error::ChildFailed {
+                child: ChildFailure::Exited { code },
+                staged: staged_exists.then(|| staged.clone()),
+                base_changed,
+            }),
+            Ok(_) if base_changed => Err(Error::BaseModified {
+                base: self.record.base.clone(),
+                before: self.base_digest,
+                after: base_after,
+                staged: staged_exists.then(|| staged.clone()),
+            }),
+            Ok(_) => match staged_digest {
+                None => Ok(Publication::NoOutput),
+                // A file that cannot be read is held open by some program,
+                // which would make the move fail too.
+                Some(Err(source)) => {
+                    Err(Error::PublishFailed { staged: staged.clone(), output: output.clone(), source })
+                }
+                Some(Ok(digest)) => match renamore::rename_exclusive(&staged, &output) {
+                    Ok(()) => Ok(Publication::Published { digest }),
+                    Err(source) => Err(Error::PublishFailed { staged: staged.clone(), output: output.clone(), source }),
+                },
+            },
+        };
+
+        let outcome = match &result {
+            Ok(Publication::Published { .. }) => Outcome::Published,
+            Ok(Publication::NoOutput) => Outcome::NoOutput,
+            Err(Error::BaseModified { .. }) => Outcome::BaseModified,
+            Err(Error::PublishFailed { .. }) => Outcome::PublishFailed,
+            Err(_) => Outcome::ChildFailed,
+        };
+        if result.is_ok() {
+            // Only an empty run folder goes; anything the child left stays.
+            let _ = std::fs::remove_dir(staged.parent().expect("inside its run folder"));
+        }
+        let entry = Entry {
+            finished_at: now,
+            run_id: self.record.run_id.clone(),
+            holder: self.record.label.clone(),
+            pid: self.record.pid,
+            base: self.record.base.clone(),
+            base_sha256: self.base_digest,
+            output: self.record.output.clone(),
+            outcome,
+            output_sha256,
+            child_exit_code: exit_code,
+        };
+        let ledger_path = self.series.ledger_path();
+        let recorded = ledger::append(&ledger_path, &entry);
+
+        let Self { series, record, base_digest, waited, mut notices, holder_file, lock } = self;
+        drop(holder_file);
+        drop(lock);
+
+        let publication = result?;
+        if let Err(e) = recorded {
+            notices.push(Notice {
+                code: "ledger_not_written",
+                message: format!("could not append to {}: {e}", ledger_path.display()),
+            });
+        }
+        Ok(Finished { series, record, base_digest, publication, waited, notices })
+    }
+}
