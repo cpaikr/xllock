@@ -2,8 +2,8 @@
 
 **Target design. Nothing here is implemented yet.** When code lands, rewrite
 each section in the present tense for what exists and move what is still
-intended to [PLAN.md](PLAN.md). Facts marked *unverified* are checked in the
-M0 spike before code depends on them.
+intended to [PLAN.md](PLAN.md). Facts about Windows and Excel were observed
+in the M0 spike (results in PLAN.md) except those still marked *unverified*.
 
 ## Boundaries
 
@@ -36,9 +36,11 @@ skill builds content.
 - **Series.** Every file in one folder that shares a name once the
   `_YYMMDD_HHMM` stamp before the extension is removed, such as
   `Lead_261210_1600.xlsx` and `Lead_261210_2042.xlsx`. The definition matches
-  `xldif`'s `series` module. A series is named on the command line by the path
-  of any one of its versions. Temporary and owner files (`~$…`) are never
-  members.
+  `xldif`'s `series` module, except that `.xlsb` is a member extension
+  beside `.xlsx` and `.xlsm`; xllock restates the rule and shares its test
+  cases rather than depending on the `xldif` crate. A series is named on the
+  command line by the path of any one of its versions. Temporary and owner
+  files (`~$…`) are never members.
 - **Base.** The member with the highest stamp. The child reads it and must
   not change it; xllock hashes it before and after the child to check.
 - **Output.** The next member's name: the base's name with the current local
@@ -76,12 +78,13 @@ In order:
 4. **Refuse while open.** If any member is open for editing in another
    program, fail with `open_elsewhere` and name the file. The test is a
    sharing violation when opening the member with no sharing. The owner file
-   `~$<name>` beside the member is used only to report who has it open: an
-   owner file left behind by a crashed Excel does not block a run.
-   (*Unverified*: that the probe alone catches every edit-mode open; that a
-   sync client or virus scanner holding the file briefly does not cause false
-   refusals. A workbook opened read-only holds no handle and is not caught,
-   which is intended because it locks nobody out.)
+   `~$<name>` beside the member is used only to report who has it open; Excel
+   holds it open, so it is read with read, write, and delete sharing, and an
+   owner file that outlived its Excel does not block a run. The probe caught
+   every edit-mode open in M0 and did not disturb Excel. A workbook opened
+   read-only holds no handle and is not caught, which is intended because it
+   locks nobody out. (*Unverified*: that a sync client or virus scanner
+   holding the file briefly does not cause false refusals.)
 5. **Refuse an ambiguous latest.** If the base is byte-identical to an older
    member, it is a copy saved under a newer name, not the newest work. Fail
    with `ambiguous_latest` and list both; the caller asks the person and
@@ -89,14 +92,17 @@ In order:
 6. **Run the child** with `XLLOCK_BASE`, `XLLOCK_OUTPUT` (the staged output
    path), and `XLLOCK_SERIES_DIR` in its environment. The child's stdout and
    stderr are both forwarded to xllock's stderr, so stdout stays one JSON
-   document. The child runs inside a Windows Job Object that is closed when
-   xllock exits, so a killed xllock takes the child and its descendants with
-   it (*unverified*; see "What the lock does not cover" for Excel).
+   document. Before spawning, xllock puts itself into a kill-on-close Windows
+   Job Object (`win32job`), so the child and every descendant start inside
+   it and a killed xllock takes them with it. Descendants still running when
+   xllock exits are killed too. An Excel started over COM is not a
+   descendant; see "What the lock does not cover".
 7. **Publish.** Only when the child exited zero, the base's hash is
    unchanged, and the staged output exists: move the staged output to the
-   output name in the series folder, with a move that fails if the name is
-   taken (*unverified*: an atomic no-replace move on Windows without
-   `unsafe`). A child that exited zero without saving is not an error and
+   output name in the series folder with `renamore::rename_exclusive`, a
+   same-volume `MoveFileExW` without the replace flag. It fails if the name
+   is taken and while any program still has the staged file open; both are
+   `publish_failed`. A child that exited zero without saving is not an error and
    publishes nothing. In every other case nothing is published, the staged
    file stays where it is, and the result gives its path.
 8. **Record and release.** Append the outcome to the ledger, remove the
@@ -112,12 +118,13 @@ operating system drops the lock with the process.
 All live in `.xllock/` inside the series folder, keyed by the series name.
 
 - **Lock.** An exclusive operating-system file lock held on
-  `.xllock/<series>.lock` (std `File::try_lock`, no `unsafe`; *unverified* on
-  Windows for the wait loop). The file has no content.
+  `.xllock/<series>.lock` (std `File::try_lock`, no `unsafe`), retried every
+  100 ms up to `--wait`. The operating system releases it when the holder is
+  killed. The file has no content.
 - **Holder record.** `.xllock/<series>.holder.json`: label, pid, start time,
   base, and output, written after the lock is taken and removed before it is
   released. It is a separate file because a Windows file lock is mandatory:
-  another process cannot read a locked file (*unverified*). A record whose
+  another process can open a locked file but its reads fail. A record whose
   lock is not held was left by a killed run and is ignored.
 - **Staging.** `.xllock/staging/<run id>/`, one folder per run. xllock never
   deletes a staged workbook; `status` lists the ones failed runs left behind.
@@ -138,11 +145,13 @@ and two harnesses would then not see the same lock.
 - The person is not a lock holder. They can open or save a version while a
   child runs; the open-elsewhere check narrows that window but cannot close
   it, and the ledger notice is how the result shows up.
-- A hidden Excel that the child starts over COM is launched by the system,
-  not by the child, so the Job Object does not contain it (*unverified*). If
-  xllock is killed, that Excel can outlive the lock. The caller's skill must
-  start Excel so that it cannot outlive the script, and because the output is
-  staged, anything such an Excel saves late is never published.
+- A hidden Excel that the child starts over COM is launched by DCOM, not by
+  the child, so xllock's Job Object does not contain it. The caller's script
+  puts that Excel into a kill-on-close job of its own; the script is in
+  xllock's job, so a killed xllock kills the script, which closes its job and
+  kills the Excel. A script that skips this lets Excel outlive the lock, and
+  because the output is staged, anything such an Excel saves late is never
+  published.
 - The lock coordinates processes on one machine. A folder shared between
   machines is not covered, and a folder synced by a client such as OneDrive
   is an open decision in [PLAN.md](PLAN.md).
@@ -183,8 +192,8 @@ Follows the automation-facing contract used by `xldif` and `dsd`.
 
 ## What stays in the caller's skill
 
-- Starting Excel safely (a hidden instance that cannot outlive the script),
-  opening the base read-only, saving to `XLLOCK_OUTPUT`, and closing the
+- Starting Excel safely: a new hidden instance, put into a kill-on-close job
+  the script holds so it cannot outlive the script. Opening the base read-only, saving to `XLLOCK_OUTPUT`, and closing the
   workbook before the script exits so the staged file can be moved.
 - Passing `--expect-base` whenever the edit was planned from an earlier read.
 - Not attaching to the person's own Excel for a shared series.

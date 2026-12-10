@@ -66,55 +66,119 @@ Added in the design review on 2026-12-10.
 - **`--wait` defaults to 10 seconds.** Agent harnesses time a shell command
   out at about two minutes, so the caller retries instead of xllock waiting.
 - **The sharing probe decides `open_elsewhere`.** The `~$` owner file only
-  names who has the workbook open, so one left by a crashed Excel does not
-  block every run.
+  names who has the workbook open. The probe is exact for edit-mode opens,
+  and an owner file can outlive its Excel when a machine or network drops.
 - **The holder record is its own file**, not the content of the lock file,
   which other processes cannot read while it is locked on Windows.
 - **xllock checks that the base is unchanged**, by hashing it before and
   after the child, and refuses to publish with `base_modified` otherwise.
 
+Settled by the M0 spike on 2026-12-10.
+
+- **Publish with `renamore::rename_exclusive`.** It fails when the name is
+  taken and while the child's Excel still has the staged file open, which
+  becomes `publish_failed`. xllock's own code stays free of `unsafe`; the
+  crate wraps the one `MoveFileExW` call.
+- **The Job Object comes from `win32job`, and xllock joins it first.** xllock
+  puts itself in a kill-on-close job before spawning the child, so the child
+  and its descendants are in the job from their first instruction, without
+  a suspended spawn. Any descendant still running when xllock exits is killed
+  with it.
+- **The caller's script ties its Excel to the script's life.** An Excel
+  started over COM is launched by DCOM outside xllock's job. The script puts
+  that Excel process into a kill-on-close job whose handle it holds, so a
+  killed xllock kills the script and with it the Excel.
+- **The stamp rule is restated, not imported from `xldif`**, with `xldif`'s
+  `series` test cases copied as shared cases. The `xldif` crate is
+  unpublished and heavy, and lacks the next-name rule.
+- **Members are `.xlsx`, `.xlsm`, and `.xlsb`.** `xldif` admits only the
+  first two because it parses them. xllock never parses a workbook, the
+  probe and owner file behave the same for `.xlsb`, and engagement workbooks
+  are also kept as `.xlsb`. This is the one place the rule differs from
+  `xldif`'s.
+
 The design these decisions lead to is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Milestones
 
-### M0 - spike (next)
+### M0 - spike (done 2026-12-10)
 
-Prove the facts the design rests on, in a scratch script or a throwaway
-binary, on Windows with desktop Excel:
+Observed on this machine (Windows 11, Excel 16 desktop, Rust 1.92) with a
+throwaway binary and PowerShell scripts that drove a new hidden Excel over
+COM on invented workbooks. Code and raw output are in `.tmp/m0/`
+(gitignored; not kept).
 
-- std `File::try_lock` gives mutual exclusion between two processes and is
-  released when the holder is killed. Whether another process can read a
-  locked file; the design assumes not and keeps the holder record separate.
-- The sharing-violation probe catches every edit-mode open in Excel and does
-  not itself disturb Excel. How Excel names the `~$` owner file, including
-  long names and names with Korean characters and parentheses, and what is
-  left after Excel crashes.
-- A Job Object closed with xllock kills the child and its descendants when
-  xllock is killed, and which dependency provides it (std has none). Whether
-  an Excel started by the child over COM is inside the job, and what a
-  script must do so that Excel cannot outlive it.
-- A move that fails when the destination exists, atomic on one volume,
-  without `unsafe`. What the move reports when the child's Excel still has
-  the staged file open.
-- Excel saves to a path under `.xllock/staging/` and the moved file opens
-  normally under its final name.
-- In a folder synced by OneDrive: whether the sync client's handles trip the
-  probe, what it does with a locked `.xllock/` file, and how AutoSave changes
-  Excel's own locking.
-- A workbook opened read-only is not reported as open elsewhere.
-- The child receives the environment variables and a path with spaces,
-  parentheses, and Korean text intact when started from PowerShell and from
-  Git Bash, and `--` separates the child command in both.
-- Whether to take the stamp rule from the `xldif` crate as a dependency or
-  restate it here with shared test cases.
+- **Verified: `File::try_lock` excludes and is released on kill.** A second
+  process got `WouldBlock`; a 100 ms `try_lock` poll took the lock on its
+  first retry after the holder was force-killed.
+- **Verified: a locked file cannot be read by another process.** Opening it
+  succeeds, but `fs::read` fails with os error 33 (lock violation); metadata
+  is readable. The holder record stays a separate file.
+- **Verified: the sharing probe catches every edit-mode open.** Opening the
+  member for read with `share_mode(0)` gave os error 32 for `.xlsx`, `.xlsm`
+  and `.xlsb`, for a 122-character name and a name with Korean text,
+  parentheses and spaces, while open, after `Save`, and never after `Close`.
+- **Verified: the probe does not disturb Excel.** About 1,260 probes in a
+  tight loop over 25 seconds while Excel opened, saved and closed the same
+  file 15 times: no Excel error and no fallback to read-only.
+- **Verified: a read-only open is not caught.** `Workbooks.Open(…, ReadOnly)`
+  holds no handle the probe sees and writes no owner file.
+- **Verified: owner file shape.** `~$` + the full file name, no truncation at
+  122 characters, Korean and parentheses kept; hidden, 165 bytes. Excel holds
+  it open while the workbook is open: it is readable only when opened with
+  read, write and delete sharing, and its first byte is the length of the user
+  name that follows.
+- **Verified: no owner file is left after Excel is killed.** It disappeared
+  with the force-killed process (delete-on-close), and the probe then passed.
+  A stale owner file therefore comes only from a lost machine or network, not
+  from a crashed Excel; the probe still decides.
+- **Verified: Job Object kill-on-close.** With the `win32job` crate (safe API,
+  no `unsafe` in xllock), killing the holder killed its child and a
+  grandchild, both when xllock put itself in the job before spawning and when
+  it assigned the child afterwards. It worked although the harness already
+  runs xllock inside a job of its own.
+- **Verified: an Excel started over COM is outside the job.** Its parent is
+  `svchost` (DCOM launch); it survived killing the holder. It died with the
+  holder when the child script put the Excel process into a kill-on-close job
+  whose handle the script held (P/Invoke from PowerShell).
+- **Verified: no-replace move.** `renamore::rename_exclusive` (`MoveFileExW`
+  without flags; the crate holds the `unsafe`) failed with os error 183 when
+  the name existed, leaving both files unchanged, and with os error 32 while
+  Excel still had the staged file open. Atomicity is not observable here; a
+  same-volume `MoveFileExW` without `MOVEFILE_COPY_ALLOWED` is a single rename.
+  Rejected: `hard_link` then `remove_file` published a second link to the file
+  Excel still had open; std `fs::rename` replaced an existing file.
+- **Verified: Excel saves under `.xllock/staging/<run id>/`** with `SaveAs`
+  from a read-only open of the base; the base was released and its hash
+  unchanged, and the moved file opened read-write under its final name with
+  the edit in it.
+- **Verified: arguments and environment reach the child intact.** From
+  PowerShell 7.6, Windows PowerShell 5.1 and Git Bash 5.2, a path with spaces,
+  parentheses and Korean text arrived unchanged as an argument and in
+  inherited and set environment variables, and clap's `last = true` passed
+  everything after `--` (including `--series` and a second `--`) to the child.
+  Two caveats for callers: Git Bash rewrites a `/c/…` argument to `C:/…` with
+  forward slashes, and Windows PowerShell 5.1 misreads a script with Korean
+  text unless the file has a UTF-8 BOM.
+- **Decided: restate the stamp rule, do not depend on `xldif`.** The `xldif`
+  crate is unpublished, pulls in `zip`, `quick-xml` and `serde_json`, keeps
+  the stamp split private, and has no next-name rule. xllock restates the
+  rule (about 30 lines) and copies `xldif`'s `series` test cases as shared
+  cases.
+- **Unverified: OneDrive.** The OneDrive folder exists and the sync
+  service is installed, but no account is signed in, so no folder is synced.
+  Whether the sync client trips the probe, what it does with a locked
+  `.xllock/` file, and how AutoSave changes Excel's locking stay open.
 
-Done when each fact is recorded here as verified or the design is changed.
-
-### M1 - `run` and `status`
+### M1 - `run` and `status` (next)
 
 Workspace, rule crate, CLI crate, the process contract, and tests that run
 two real processes against a temporary folder. No Excel is needed for the
 tests: members are empty files and the child is a small test binary.
+
+Next action: create the cargo workspace (`crates/xllock`, `crates/xllock-cli`,
+`unsafe_code = "forbid"`, clippy as in `xldif`) and the series rule with the
+copied `xldif` cases, then the lock, probe, and `run` sequence.
 
 ### M2 - consumer side
 
@@ -124,7 +188,11 @@ tests: members are empty files and the child is a small test binary.
   `xllock run`; for such a series replace "work in the user's session or ask
   them to close it" with asking only; make the hidden-Excel helper save to
   `XLLOCK_OUTPUT`, close the workbook before exiting, and refuse to save
-  over an existing file instead of overwriting silently.
+  over an existing file instead of overwriting silently. The helper also puts
+  its Excel process into a kill-on-close job it holds (the P/Invoke shape
+  tried in M0), so that Excel cannot outlive the script.
+- Scripts that carry Korean text must be saved as UTF-8 with a BOM if Windows
+  PowerShell 5.1 may run them.
 - Try it on one engagement, then add two lines to that engagement's
   instructions naming its shared workbooks.
 
@@ -140,8 +208,9 @@ is needed.
   with a `_v3` suffix or no version at all gets a lock, and what its output
   name is, waits for a real case.
 - **Synced folders.** Whether the engagement workbooks sit in a folder
-  synced by OneDrive or SharePoint. If they do, the M0 results for that case
-  decide whether xllock supports it, excludes `.xllock/` from sync, or
+  synced by OneDrive or SharePoint. M0 could not test this: no OneDrive
+  account is signed in on this machine. If they do, a spike in a synced
+  folder decides whether xllock supports it, excludes `.xllock/` from sync, or
   refuses such a folder.
 - **The person as the main contention.** The person usually has the workbook
   open, so sessions will be refused by them more often than by each other.
