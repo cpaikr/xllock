@@ -16,8 +16,7 @@
 - `PLAN.md` for decisions, the milestone in progress, open decisions, and the
   next action.
 - `ARCHITECTURE.md` for boundaries, the `run` sequence, and the process
-  contract. It is a target design until code lands; keep its status line
-  truthful.
+  contract, as implemented; keep its status line truthful.
 - `README.md` for what the tool is.
 
 ## Confidentiality
