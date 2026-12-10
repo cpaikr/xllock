@@ -1,0 +1,118 @@
+//! The series lock and the holder record beside it.
+
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+/// How often a busy lock is retried.
+pub const POLL: Duration = Duration::from_millis(100);
+
+/// An exclusive operating-system lock on `.xllock/<series>.lock`, held
+/// until this value is dropped or the process dies.
+#[derive(Debug)]
+pub struct SeriesLock {
+    _file: File,
+}
+
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
+}
+
+impl SeriesLock {
+    /// Takes the lock, retrying every [`POLL`] for up to `wait`. `Ok(None)`
+    /// when another process still holds it after `wait`.
+    pub fn acquire(path: &Path, wait: Duration) -> std::io::Result<Option<Self>> {
+        let file = open_lock_file(path)?;
+        // A wait too long to represent is no deadline at all.
+        let deadline = Instant::now().checked_add(wait);
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(Self { _file: file })),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
+            let now = Instant::now();
+            match deadline {
+                Some(deadline) if now >= deadline => return Ok(None),
+                Some(deadline) => std::thread::sleep(POLL.min(deadline - now)),
+                None => std::thread::sleep(POLL),
+            }
+        }
+    }
+
+    /// Whether another process holds the lock now. It is checked by taking
+    /// the lock and letting it go at once, so a `run` that polls at that
+    /// instant retries [`POLL`] later.
+    pub fn is_held(path: &Path) -> std::io::Result<bool> {
+        let file = match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        match file.try_lock() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+}
+
+/// Who holds a series lock, written after the lock is taken and removed
+/// before it is released. A separate file because a locked file cannot be
+/// read by another process on Windows. A record whose lock is free was left
+/// by a killed run and means nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HolderRecord {
+    /// The caller's `--holder` label.
+    pub label: Option<String>,
+    pub pid: u32,
+    pub run_id: String,
+    pub started_at: jiff::Timestamp,
+    /// The base's file name.
+    pub base: String,
+    /// The output's file name.
+    pub output: String,
+    /// Where the child saves.
+    pub staged: PathBuf,
+}
+
+impl HolderRecord {
+    /// The record at `path`, or `None` when it is missing or unreadable.
+    pub fn read(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+}
+
+/// A written holder record, removed when dropped.
+#[derive(Debug)]
+pub struct HolderFile {
+    path: PathBuf,
+}
+
+impl HolderFile {
+    /// Writes the record whole: to a temporary file first, then renamed
+    /// over any record a killed run left, so a reader never sees half of it.
+    pub fn write(path: PathBuf, record: &HolderRecord) -> std::io::Result<Self> {
+        let mut text = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
+        text.push(b'\n');
+        let mut temporary = path.clone().into_os_string();
+        temporary.push(".tmp");
+        std::fs::write(&temporary, text)?;
+        std::fs::rename(&temporary, &path)?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for HolderFile {
+    fn drop(&mut self) {
+        // Nothing to report: a record left behind is ignored once its lock
+        // is free.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}

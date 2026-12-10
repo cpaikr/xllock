@@ -170,17 +170,77 @@ COM on invented workbooks. Code and raw output are in `.tmp/m0/`
   Whether the sync client trips the probe, what it does with a locked
   `.xllock/` file, and how AutoSave changes Excel's locking stay open.
 
-### M1 - `run` and `status` (next)
+### M1 - `run` and `status` (done 2026-12-10)
 
-Workspace, rule crate, CLI crate, the process contract, and tests that run
-two real processes against a temporary folder. No Excel is needed for the
-tests: members are empty files and the child is a small test binary.
+The workspace (`crates/xllock`, `crates/xllock-cli`), the process contract,
+and process tests that run the built binary against temporary folders with a
+test child, no Excel. [ARCHITECTURE.md](ARCHITECTURE.md) describes what
+exists. Choices made where the design was silent or ambiguous:
 
-Next action: create the cargo workspace (`crates/xllock`, `crates/xllock-cli`,
-`unsafe_code = "forbid"`, clippy as in `xldif`) and the series rule with the
-copied `xldif` cases, then the lock, probe, and `run` sequence.
+- **Failure details go in `error.details`.** The design said a failure's
+  child status and staged path are "in the result"; `xldif`'s contract keeps
+  `result` null on failure, so they are in a per-code `details` object.
+- **Two codes beyond the table.** `invalid_invocation` (exit 2) also covers a
+  `--base` that names no existing member, checked before the lock;
+  `io_error` covers `.xllock/` or a member that cannot be read, and failing
+  to join the Job Object. `internal_error` is a panic, as in `xldif`.
+- **The output is newer than every member.** With `--base` choosing an older
+  member, the output stamp still follows the newest member, and the output
+  keeps the base's spelling around the stamp (prefix, `_` suffix, extension).
+- **No later stamp is `no_series`.** After `991231_2359` there is no stamp;
+  the newest-plus-one-minute rule rolls into a real calendar date, so an
+  out-of-calendar stamp such as `260231_1200` is followed by `260301_1201`.
+- **Child failure takes precedence over a changed base**, with
+  `details.baseChanged` saying whether the base changed too. A command that
+  cannot be started is `child_failed` with a null exit code.
+- **The ledger records only runs that passed the checks**, including a
+  command that could not be started (`child_failed`, null exit code), with
+  an `outcome` instead of a separate published flag. A newest member unknown
+  to a non-empty ledger gives the `unrecorded_newest` warning; an empty
+  ledger gives none, since the first version is always made outside xllock.
+  So the first run after a failed start already warns about a newest member
+  made outside xllock, including the very first version.
+- **The holder record is written at step 2**, once base and output are
+  known, so a `locked` refusal in the instant between lock and record names
+  no holder.
+- **`status` tests the lock by taking it for an instant**, and skips the
+  copy and ledger checks for a newest member it cannot read.
+- **The owner name is reported only when ASCII.** Excel could not be driven
+  over COM in this session to observe the owner file's layout past the
+  length byte, so non-ASCII names are not decoded.
+- **The test child is a second binary of the CLI package**, because
+  `CARGO_BIN_EXE_*` reaches only the tested package's binaries. M3 ships
+  `xllock.exe` alone.
+- **The child inherits xllock's stdin.**
+- **Nothing the command started is alive when xllock publishes**, checked
+  rather than assumed: found in review, a helper left running by the child,
+  or started before the child was put in its own job, could otherwise still
+  write the staged output or the base. The child's own kill-on-close job
+  kills promptly; xllock's job must then hold only xllock within 5 seconds,
+  or the run fails with `publish_failed` and the survivors' pids. The
+  process test for a helper outside the child's job uses
+  `XLLOCK_TEST_SKIP_CHILD_JOB`, read only to stage that case.
+- **State files are keyed by the lowercase series name**, so spellings that
+  differ in case share one lock even in a case-sensitive folder, and a
+  series named after a Windows reserved device name is refused (exit 2).
+- **`error.details` is new to the shared contract.** `xldif`'s envelope has
+  no such field; recording it as part of contract `1` there, or not, is for
+  `xldif` to decide.
 
-### M2 - consumer side
+Observed while trying it by hand: a child that saves the base unchanged
+publishes a byte-identical copy, and the next run then refuses with
+`ambiguous_latest`. Whether an Excel save of an unchanged workbook also
+gives identical bytes is *unverified* (no Excel save was observed); if it
+does not, this matters only for copy-only children. See the open decision
+below.
+
+### M2 - consumer side (next)
+
+Next action: write `skills/xllock/SKILL.md` from the `error.code` table and
+the run sequence in ARCHITECTURE.md, then change the `excel` skill's
+hidden-Excel helper to save to `XLLOCK_OUTPUT` and hold its Excel in a
+kill-on-close job.
+
 
 - `skills/xllock/SKILL.md`: when a write must go through `xllock run`, and
   what to do for each `error.code`.
@@ -222,6 +282,11 @@ is needed.
 - **`xltop`.** Its plan wanted an ownership record written by the Excel
   helper. The holder record and ledger here may serve it; decide when xltop
   is built.
+- **Identical output.** Whether `run` should refuse to publish an output
+  byte-identical to its base (or publish it and have the ledger settle the
+  following `ambiguous_latest`). Decide when a real child does this.
+- **Owner file layout.** Observe a non-ASCII user name in Excel's owner file
+  and decode it, or keep reporting ASCII names only.
 - **License.** Not chosen. `xldif` uses Elastic-2.0.
 
 ## Out of scope
