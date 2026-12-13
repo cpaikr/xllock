@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  # Never pull_request_target: untrusted code must not see a write token.
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # Pull request runs start only for the owner's own same-repository pull
+    # requests; anyone else's is reviewed first and run by workflow_dispatch.
+    # The triggering actor is checked so a re-run by someone else does not
+    # reuse an owner-authored event.
+    if: >-
+      github.event_name != 'pull_request' || (
+        github.event.pull_request.user.login == 'sjunepark' &&
+        github.actor == 'sjunepark' &&
+        github.triggering_actor == 'sjunepark' &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      )
+    # Windows only: xllock is built on Job Objects, Windows share modes and
+    # Windows file locks, so the workspace neither builds nor tests elsewhere.
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.92.0
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Set up Rust 1.92
+        run: rustup toolchain install 1.92.0 --profile minimal --component clippy,rustfmt
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked

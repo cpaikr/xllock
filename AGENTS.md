@@ -35,6 +35,10 @@
   architecture.
 - Tests must not need Excel: series members are placeholder files and the
   child is a test binary.
+- Before pushing, run `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, and `cargo test`. CI runs the
+  same three on Windows only, for the owner's pull requests and pushes to
+  `main`; the workspace does not build on other systems.
 
 ## Temporary artifacts
 
