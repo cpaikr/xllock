@@ -1,0 +1,6 @@
+interface:
+  display_name: "xllock"
+  short_description: "Save the next version of a shared, timestamped Excel workbook, one writer at a time"
+  default_prompt: "Use $xllock to save the next version of this workbook."
+policy:
+  allow_implicit_invocation: true

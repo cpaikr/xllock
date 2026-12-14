@@ -1,0 +1,107 @@
+# Using xllock
+
+## Series and names
+
+A series is every file in one folder whose names differ only by the last
+`_YYMMDD_HHMM` stamp before the extension or before a `_` suffix, ignoring
+case: `Lead_261210_1600.xlsx`, `Lead_261210_2042.xlsx`. Members are `.xlsx`,
+`.xlsm`, and `.xlsb`; each extension is its own series. Name a series by the
+path of any version, existing or not.
+
+The output keeps the base's spelling with a new stamp
+(`Lead_261210_1600_review.xlsx` gives `Lead_261210_1642_review.xlsx`): the
+current local minute, or the newest stamp plus one minute when that is not
+later. You never choose the output name; read it from
+`result.output.path`.
+
+## `status`
+
+`xllock status --series <path>` changes nothing and holds the lock only for
+an instant. Its `result` has `members` (oldest to newest), `base` (the
+newest), `lock` (`held`, and `holder` while held), `openElsewhere`,
+`ambiguousLatest`, `staged` (outputs left by failed runs), and the last 10
+`ledger` entries. It fails only with `no_series`, `invalid_invocation`, or
+`io_error`.
+
+## `run`
+
+```text
+xllock run --series <path> [--expect-base <file>] [--wait <seconds>]
+           [--holder <label>] [--base <file>] -- <command> [args...]
+```
+
+- `--expect-base`: the file name or path you planned against, compared by
+  file name ignoring case. Without it, a version saved after your read
+  becomes the base silently.
+- `--holder`: shown to others while you hold the lock, and kept in the
+  ledger.
+- `--base`: only to settle `ambiguous_latest` with the version the person
+  named.
+- Everything after `--` is the command, passed unchanged.
+
+In order, xllock locks, resolves base and output, checks `--expect-base`,
+refuses open members, refuses an ambiguous latest, runs the command, waits
+until nothing the command started is running, checks that the base's
+SHA-256 did not change, and moves the staged file into the series. A refusal
+before the command runs writes nothing.
+
+A successful `result` carries `series`, `runId`, `holder`, `base` (`file`,
+`path`, `sha256`), `output` (`file`, `path`, `published`, `sha256`),
+`child.exitCode`, and `waitedMs`.
+
+## Warnings
+
+A success can carry `warnings[]`; pass them on.
+
+- `unrecorded_newest`: the newest version was saved outside xllock, usually
+  by the person. Normal; the run carried on from it.
+- `newer_version_exists`: a newer version appeared while the command ran,
+  usually the person saving. Your output is published but is not the newest;
+  tell the user the two versions may need reconciling.
+- `ledger_not_written`: the output is published but the run was not
+  recorded.
+- `staged_not_listed` (`status` only): the lock is held but its holder
+  cannot be read, so leftovers are not listed.
+
+## Writing the command
+
+The command is any program: a PowerShell script driving Excel, a Python
+script with a file library, anything that reads `XLLOCK_BASE` and writes
+`XLLOCK_OUTPUT`.
+
+- Open the base read-only and save the result to `XLLOCK_OUTPUT` (with Excel,
+  `SaveAs` to that path). Do not save to the series folder yourself.
+- Close the workbook, and quit an Excel you started, before exiting. A file
+  still open when the command exits cannot be moved (`publish_failed`).
+- Refuse to save over an existing file instead of overwriting it.
+- Start a new hidden Excel; never attach to the person's running instance.
+  Excel started over COM is launched by DCOM, outside xllock's job, so it
+  would survive a killed xllock. Create a Job Object with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, assign the Excel process to it, and
+  keep the job handle open until the script exits. Finding that process
+  from `Application.Hwnd` through `GetWindowThreadProcessId` is one way;
+  it has not been observed with xllock. Anything such an Excel
+  saves after the run ended is never published.
+- Exit non-zero when anything failed. A zero exit with no saved output
+  publishes nothing and succeeds.
+- Checks that depend on the workbook's content stay in the command.
+
+## Shells and encoding
+
+- Windows PowerShell 5.1 misreads a script containing Korean text unless the
+  file is UTF-8 with a BOM. Save such scripts with a BOM.
+- Git Bash rewrites an argument such as `/c/work/Lead_261210_1600.xlsx` to
+  `C:/work/...` with forward slashes, for `--series` and for the command's
+  arguments alike. Pass Windows paths, or read paths from the `XLLOCK_*`
+  variables inside the command.
+- Paths with spaces, parentheses, or Korean text reach the command unchanged
+  from PowerShell 7, Windows PowerShell 5.1, and Git Bash.
+
+## Limits
+
+- The lock is advisory: a writer that does not call xllock is not stopped.
+- The person is not a lock holder. They can save while your command runs;
+  `newer_version_exists` or `unrecorded_newest` is how that shows.
+- A workbook opened read-only in Excel is not detected, by design.
+- One machine only; a folder shared between machines or synced by OneDrive
+  is not covered.
