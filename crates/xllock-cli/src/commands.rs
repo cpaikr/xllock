@@ -25,6 +25,7 @@ pub fn run(command: Command) -> Result<Output, Failure> {
     match command {
         Command::Run(args) => run_child(args),
         Command::Status(args) => xllock::status::status(&args.series).map(status_json).map_err(|e| failure(&e)),
+        Command::Upgrade(args) => crate::upgrade::run(args.check),
     }
 }
 

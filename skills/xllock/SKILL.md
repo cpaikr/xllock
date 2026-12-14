@@ -15,8 +15,10 @@ starts Excel and never edits a workbook itself.
 ## Start with the available executable
 
 Run `xllock --version` once per execution context. If it is missing or fails
-to start, read [installation](references/installation.md). `xllock --help`
-and `xllock run --help` are the syntax authority for the installed version.
+to start, or the user asks to install or update it (`xllock upgrade --check`,
+`xllock upgrade`), read [installation](references/installation.md).
+`xllock --help` and `xllock run --help` are the syntax authority for the
+installed version.
 
 ## Write a new version
 

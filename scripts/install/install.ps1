@@ -1,5 +1,9 @@
 # Install the xllock CLI on Windows x64.
-# Use this installer, the archive, and SHA256SUMS.txt from the same release.
+# Use this installer, the archive, and SHA256SUMS from the same release: the
+# installer accepts only its own release's archive.
+#
+# This is a template: scripts/publish.ps1 writes the release version into
+# $version below.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Archive,
@@ -11,8 +15,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+$version = '@@VERSION@@'
+$target = 'win32-x64'
+$archiveName = "xllock-$version-$target.tar.gz"
 $executableName = 'xllock.exe'
-$archivePattern = '^xllock-(?<version>[0-9A-Za-z.-]+)-win-x64\.zip$'
+$licenseName = 'LICENSE.md'
+$receiptName = '.xllock-receipt.json'
 
 if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or
     [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') {
@@ -109,11 +117,9 @@ No existing installation was changed. Run this installer from an independently l
 # ProviderPath, not Path: on a UNC location Path carries a provider prefix
 # that .NET file APIs reject.
 $Archive = (Resolve-Path -LiteralPath $Archive).ProviderPath
-$archiveName = [IO.Path]::GetFileName($Archive)
-if ($archiveName -cnotmatch $archivePattern) {
-    throw "Expected an archive named xllock-<version>-win-x64.zip, not '$archiveName'."
+if ([IO.Path]::GetFileName($Archive) -cne $archiveName) {
+    throw "Expected $archiveName; use the archive and installer from the same release."
 }
-$version = $Matches['version']
 
 $checksumLines = @(Get-Content -LiteralPath $Checksums |
         Where-Object { $_ -cmatch ('^[0-9a-f]{64}  ' + [regex]::Escape($archiveName) + '$') })
@@ -125,16 +131,40 @@ if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant
     throw 'Archive checksum mismatch; the existing installation was not changed.'
 }
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [IO.Compression.ZipFile]::OpenRead($Archive)
-try {
-    $entryNames = @($zip.Entries | ForEach-Object { $_.FullName })
+# Use the Windows-provided tar: another tar earlier in PATH, such as Git's,
+# can misread drive-letter paths.
+$tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+if (-not (Test-Path -LiteralPath $tar -PathType Leaf)) {
+    throw "This installer requires the Windows-provided tar at $tar."
 }
-finally {
-    $zip.Dispose()
+# The archive holds one xllock.exe and one LICENSE.md. A later release may add
+# other files, such as third-party notices, so other entries are accepted when
+# each is a regular file with a plain top-level name that is not another
+# executable; only xllock.exe is ever extracted. `xllock upgrade` applies the
+# same rule.
+$maxEntries = 16
+$entryNames = @(& $tar -tzf $Archive)
+if ($LASTEXITCODE -ne 0) {
+    throw 'Could not list the archive contents.'
 }
-if (($entryNames -join '|') -cne $executableName) {
-    throw "Unexpected archive contents; expected only $executableName."
+# Verbose lines start with the entry type: '-' for a regular file, 'h' for a
+# hard link, 'l' for a symbolic link, 'd' for a directory.
+$entryTypes = @(& $tar -tvzf $Archive)
+if ($LASTEXITCODE -ne 0 -or $entryTypes.Count -ne $entryNames.Count -or $entryNames.Count -gt $maxEntries -or
+    @($entryTypes | Where-Object { -not $_.StartsWith('-') }).Count -ne 0) {
+    throw "The archive must hold at most $maxEntries entries, all regular files."
+}
+$seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($name in $entryNames) {
+    # No path separator, drive or stream colon, control character, or
+    # trailing dot or space (which Windows strips, so '.' and '..' too).
+    if ($name -cnotmatch '^[^/\\:\x00-\x1f]+$' -or $name -match '[. ]$' -or -not $seen.Add($name) -or
+        ($name -cne $executableName -and $name -cne $licenseName -and $name -match '\.exe$')) {
+        throw "Unexpected archive entry '$name'; the archive must hold plain top-level files and no executable other than $executableName."
+    }
+}
+if (-not ($entryNames -ccontains $executableName -and $entryNames -ccontains $licenseName)) {
+    throw "The archive must contain $executableName and $licenseName."
 }
 
 $null = New-Item -ItemType Directory -Path $BinDirectory -Force
@@ -144,7 +174,10 @@ Assert-InstallationPathIsVisible $BinDirectory
 $stage = Join-Path $BinDirectory ('.xllock-install-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $stage
 try {
-    Expand-Archive -LiteralPath $Archive -DestinationPath $stage
+    & $tar -xzf $Archive -C $stage $executableName
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Archive extraction failed; the existing installation was not changed.'
+    }
     $candidate = Join-Path $stage $executableName
 
     # Check the candidate before it replaces a working installation.
@@ -153,7 +186,26 @@ try {
         throw "The candidate reported '$reported' instead of 'xllock $version'; the existing installation was not changed."
     }
 
+    # The receipt lets `xllock upgrade` manage exactly this executable.
     $destination = Join-Path $BinDirectory $executableName
+    $receipt = [ordered]@{
+        schemaVersion     = 1
+        manager           = 'standalone'
+        version           = $version
+        target            = $target
+        executable        = $destination
+        releaseRepository = 'cpaikr/xllock'
+        releaseTag        = "v$version"
+        assetName         = $archiveName
+        sha256            = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $stagedReceipt = Join-Path $stage 'receipt.json'
+    [IO.File]::WriteAllText($stagedReceipt, ($receipt | ConvertTo-Json -Compress) + "`n",
+        [Text.UTF8Encoding]::new($false))
+
+    # The executable first, then its receipt: an interruption between the two
+    # leaves a receipt that no longer matches, which `xllock upgrade` refuses
+    # and a rerun of this installer repairs.
     if (Test-Path -LiteralPath $destination) {
         # PowerShell converts $null to an empty string for .NET string
         # parameters, which File.Replace rejects as a backup path.
@@ -161,6 +213,18 @@ try {
     }
     else {
         [IO.File]::Move($candidate, $destination)
+    }
+    $receiptPath = Join-Path $BinDirectory $receiptName
+    try {
+        if (Test-Path -LiteralPath $receiptPath) {
+            [IO.File]::Replace($stagedReceipt, $receiptPath, [NullString]::Value)
+        }
+        else {
+            [IO.File]::Move($stagedReceipt, $receiptPath)
+        }
+    }
+    catch {
+        throw "xllock $version was installed, but its upgrade receipt could not be written; rerun the installer. $($_.Exception.Message)"
     }
 
     Write-Output "Installed xllock $version to $destination"

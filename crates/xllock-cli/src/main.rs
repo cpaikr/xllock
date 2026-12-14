@@ -5,6 +5,8 @@
 mod cli;
 mod commands;
 mod envelope;
+mod release;
+mod upgrade;
 
 use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};

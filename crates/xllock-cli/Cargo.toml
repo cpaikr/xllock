@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "xllock"
@@ -22,9 +23,13 @@ doc = false
 
 [dependencies]
 clap.workspace = true
+flate2.workspace = true
 jiff.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
 win32job.workspace = true
 xllock.workspace = true
 

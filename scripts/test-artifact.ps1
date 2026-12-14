@@ -1,6 +1,9 @@
 # Certify a release directory produced by publish.ps1: install the archive
-# through the release installer, then run the installed executable against a
-# series of placeholder files. Needs no Excel.
+# through the release installer, check the receipt it writes and the archive
+# rule on repacked copies of the archive, then run the
+# installed executable against a series of placeholder files and its upgrade
+# refusals. Needs no Excel and no network: every upgrade it runs is refused
+# before any request.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)]
@@ -16,28 +19,50 @@ $ProgressPreference = 'SilentlyContinue'
 
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $ReleaseDirectory = (Resolve-Path -LiteralPath $ReleaseDirectory).ProviderPath
-$archive = Join-Path $ReleaseDirectory "xllock-$Version-win-x64.zip"
-$archiveName = [System.IO.Path]::GetFileName($archive)
-$checksums = Join-Path $ReleaseDirectory 'SHA256SUMS.txt'
+$target = 'win32-x64'
+$archiveName = "xllock-$Version-$target.tar.gz"
+$archive = Join-Path $ReleaseDirectory $archiveName
+$checksums = Join-Path $ReleaseDirectory 'SHA256SUMS'
 $executableName = 'xllock.exe'
+$receiptName = '.xllock-receipt.json'
 # Run under the inbox Windows PowerShell 5.1: it is the host a user without
 # PowerShell 7 has, and the stricter of the two.
 $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
+$tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+
 function Invoke-Installer {
     param(
         [Parameter(Mandatory)] [string] $ChecksumPath,
-        [Parameter(Mandatory)] [string] $BinDirectory
+        [Parameter(Mandatory)] [string] $BinDirectory,
+        [string] $ArchivePath = $archive
     )
 
     & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ReleaseDirectory 'install.ps1') `
-        -Archive $archive -Checksums $ChecksumPath -BinDirectory $BinDirectory | Write-Host
+        -Archive $ArchivePath -Checksums $ChecksumPath -BinDirectory $BinDirectory | Write-Host
     if ($LASTEXITCODE -ne 0) {
         throw "install.ps1 failed with exit code $LASTEXITCODE."
     }
 }
 
-# Runs the installed xllock and returns its parsed stdout document.
+# Runs the installer with a checksum list that does not match the archive and
+# requires it to fail.
+function Assert-TamperedInstallRejected([string] $BinDirectory) {
+    $tamperedChecksums = Join-Path $workDirectory 'tampered-SHA256SUMS'
+    [System.IO.File]::WriteAllText($tamperedChecksums, ('0' * 64) + "  $archiveName`n")
+    $rejected = $false
+    try {
+        Invoke-Installer -ChecksumPath $tamperedChecksums -BinDirectory $BinDirectory 2>$null
+    }
+    catch {
+        $rejected = $true
+    }
+    if (-not $rejected) {
+        throw 'The installer accepted an archive with a mismatched checksum.'
+    }
+}
+
+# Runs xllock and returns its parsed stdout document.
 function Invoke-XlLock {
     param(
         [Parameter(Mandatory)] [string] $Executable,
@@ -55,6 +80,46 @@ function Invoke-XlLock {
     return ($stdout -join "`n") | ConvertFrom-Json
 }
 
+function Get-Sha256([string] $Path) {
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+# Repacks the release archive with $Extra files added and installs it into a
+# fresh folder; returns whether the installer accepted it. A refused archive
+# must leave no executable behind.
+function Test-VariantInstall([string] $Name, [string[]] $Extra) {
+    $variant = Join-Path $workDirectory "variant-$Name"
+    $contents = Join-Path $variant 'contents'
+    New-Item -ItemType Directory -Path $contents -Force | Out-Null
+    & $tar -xzf $archive -C $contents
+    if ($LASTEXITCODE -ne 0) { throw 'Could not unpack the release archive.' }
+    foreach ($entry in $Extra) {
+        $path = Join-Path $contents $entry
+        New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+        [System.IO.File]::WriteAllText($path, 'extra')
+    }
+    $variantArchive = Join-Path $variant $archiveName
+    & $tar -czf $variantArchive -C $contents $executableName 'LICENSE.md' @Extra
+    if ($LASTEXITCODE -ne 0) { throw 'Could not repack the release archive.' }
+    $variantChecksums = Join-Path $variant 'SHA256SUMS'
+    [System.IO.File]::WriteAllText($variantChecksums, "$(Get-Sha256 $variantArchive)  $archiveName`n")
+    $variantBin = Join-Path $variant 'bin'
+    try {
+        Invoke-Installer -ChecksumPath $variantChecksums -BinDirectory $variantBin -ArchivePath $variantArchive 2>$null
+    }
+    catch {
+        if (Test-Path -LiteralPath (Join-Path $variantBin $executableName)) {
+            throw "A refused '$Name' archive left an executable behind."
+        }
+        return $false
+    }
+    $installed = @(Get-ChildItem -LiteralPath $variantBin -Force | ForEach-Object Name | Sort-Object)
+    if (($installed -join '|') -cne "$receiptName|$executableName") {
+        throw "The '$Name' archive installed unexpected entries: $($installed -join ', ')"
+    }
+    return $true
+}
+
 # Stay beneath the repository: a shell started by a packaged desktop app can
 # have the user's temporary directory redirected, which the installer refuses.
 $workDirectory = Join-Path $repositoryRoot ".tmp/artifact-test/$([Guid]::NewGuid().ToString('N'))"
@@ -62,34 +127,70 @@ $binDirectory = Join-Path $workDirectory 'bin'
 New-Item -ItemType Directory -Path $workDirectory -Force | Out-Null
 
 try {
-    # Positive control: the installer must reject an archive whose checksum
-    # does not match, and must not leave an executable behind.
-    $tamperedChecksums = Join-Path $workDirectory 'SHA256SUMS.txt'
-    [System.IO.File]::WriteAllLines($tamperedChecksums, [string[]] @(('0' * 64) + "  $archiveName"))
-    $rejected = $false
-    try {
-        Invoke-Installer -ChecksumPath $tamperedChecksums -BinDirectory $binDirectory 2>$null
-    }
-    catch {
-        $rejected = $true
-    }
-    if (-not $rejected -or (Test-Path -LiteralPath (Join-Path $binDirectory $executableName))) {
-        throw 'The installer accepted an archive with a mismatched checksum.'
+    # Positive control: a mismatched checksum must leave no executable behind.
+    Assert-TamperedInstallRejected $binDirectory
+    if (Test-Path -LiteralPath (Join-Path $binDirectory $executableName)) {
+        throw 'A rejected installation left an executable behind.'
     }
 
     Invoke-Installer -ChecksumPath $checksums -BinDirectory $binDirectory
-    # Reinstalling over an existing executable is the documented upgrade path.
+    # Reinstalling over an existing installation repairs or replaces it.
     Invoke-Installer -ChecksumPath $checksums -BinDirectory $binDirectory
 
     $executable = Join-Path $binDirectory $executableName
-    $leftovers = @(Get-ChildItem -LiteralPath $binDirectory -Force | Where-Object Name -NE $executableName)
-    if ($leftovers.Count -ne 0) {
-        throw "The installer left unexpected entries: $($leftovers.Name -join ', ')"
+    $receiptPath = Join-Path $binDirectory $receiptName
+    $entries = @(Get-ChildItem -LiteralPath $binDirectory -Force | ForEach-Object Name | Sort-Object)
+    if (($entries -join '|') -cne "$receiptName|$executableName") {
+        throw "The installer left unexpected entries: $($entries -join ', ')"
     }
 
     $reported = (& $executable --version) -join ' '
     if ($LASTEXITCODE -ne 0 -or $reported -cne "xllock $Version") {
         throw "The installed executable reported '$reported' instead of 'xllock $Version'."
+    }
+
+    # The receipt `xllock upgrade` manages the installation by.
+    $receiptBytes = [System.IO.File]::ReadAllBytes($receiptPath)
+    $receipt = [System.Text.Encoding]::UTF8.GetString($receiptBytes) | ConvertFrom-Json
+    $expectedReceipt = [ordered]@{
+        schemaVersion     = 1
+        manager           = 'standalone'
+        version           = $Version
+        target            = $target
+        executable        = $executable
+        releaseRepository = 'cpaikr/xllock'
+        releaseTag        = "v$Version"
+        assetName         = $archiveName
+        sha256            = Get-Sha256 $executable
+    }
+    $actualNames = @($receipt.PSObject.Properties | ForEach-Object Name)
+    if (($actualNames -join '|') -cne (@($expectedReceipt.Keys) -join '|')) {
+        throw "The receipt has fields '$($actualNames -join ', ')'."
+    }
+    foreach ($key in $expectedReceipt.Keys) {
+        if ($receipt.$key -cne $expectedReceipt[$key]) {
+            throw "The receipt's $key is '$($receipt.$key)', not '$($expectedReceipt[$key])'."
+        }
+    }
+
+    # A failed reinstall leaves the executable and its receipt as they were.
+    $executableHash = Get-Sha256 $executable
+    Assert-TamperedInstallRejected $binDirectory
+    if ((Get-Sha256 $executable) -cne $executableHash -or
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($receiptPath)) -cne [Convert]::ToBase64String($receiptBytes)) {
+        throw 'A rejected installation changed the existing executable or receipt.'
+    }
+
+    # The archive rule installed clients keep: an extra plain file is ignored
+    # and never extracted; a nested path or a second executable is refused.
+    if (-not (Test-VariantInstall 'notices' @('THIRD-PARTY-NOTICES.txt'))) {
+        throw 'The installer refused an archive with an extra plain file.'
+    }
+    foreach ($case in @(@{ Name = 'nested'; Extra = 'notices/THIRD-PARTY-NOTICES.txt' },
+            @{ Name = 'second-exe'; Extra = 'helper.exe' })) {
+        if (Test-VariantInstall $case.Name @($case.Extra)) {
+            throw "The installer accepted an archive with a $($case.Name) entry."
+        }
     }
 
     # One run end to end on placeholder files: status, then a child that
@@ -121,7 +222,33 @@ try {
         throw "Expected base_moved, got: $($moved | ConvertTo-Json -Depth 6 -Compress)"
     }
 
-    Write-Host "Artifact '$archiveName' passed installation and run checks."
+    # `xllock upgrade` refuses an executable without a matching receipt
+    # before it makes any request. A copy of the installed executable stands
+    # in, so the installation itself is never at risk. A pre-release refuses
+    # every upgrade first, since only stable releases upgrade.
+    $stable = $Version -cnotmatch '-'
+    $unmanagedDirectory = Join-Path $workDirectory 'unmanaged'
+    New-Item -ItemType Directory -Path $unmanagedDirectory | Out-Null
+    $copy = Join-Path $unmanagedDirectory $executableName
+    Copy-Item -LiteralPath $executable -Destination $copy
+    $unmanaged = Invoke-XlLock $copy 1 @('upgrade', '--check')
+    if ($unmanaged.error.code -cne $(if ($stable) { 'unmanaged_installation' } else { 'upgrade_unsupported' })) {
+        throw "Expected unmanaged_installation, got: $($unmanaged | ConvertTo-Json -Depth 6 -Compress)"
+    }
+    $expectedReceipt.executable = $copy
+    $expectedReceipt.version = '0.0.1'
+    [System.IO.File]::WriteAllText((Join-Path $unmanagedDirectory $receiptName),
+        ($expectedReceipt | ConvertTo-Json -Compress) + "`n")
+    $mismatch = Invoke-XlLock $copy 1 @('upgrade')
+    if ($mismatch.error.code -cne $(if ($stable) { 'upgrade_receipt_mismatch' } else { 'upgrade_unsupported' })) {
+        throw "Expected upgrade_receipt_mismatch, got: $($mismatch | ConvertTo-Json -Depth 6 -Compress)"
+    }
+    $leftovers = @(Get-ChildItem -LiteralPath $unmanagedDirectory -Force | ForEach-Object Name | Sort-Object)
+    if (($leftovers -join '|') -cne "$receiptName|$executableName") {
+        throw "A refused upgrade changed its directory: $($leftovers -join ', ')"
+    }
+
+    Write-Host "Artifact '$archiveName' passed installation, receipt, run, and upgrade-refusal checks."
 }
 finally {
     Remove-Item -LiteralPath $workDirectory -Recurse -Force

@@ -97,6 +97,59 @@ Settled by the M0 spike on 2026-12-10.
   are also kept as `.xlsb`. This is the one place the rule differs from
   `xldif`'s.
 
+Settled with the owner on 2026-12-14.
+
+- **License: Elastic License 2.0** (`Elastic-2.0`), as `xldif` and darty.
+  [LICENSE.md](LICENSE.md) is darty's text, and the release archive carries
+  it beside `xllock.exe`.
+- **`xllock upgrade`, ported from darty's.** `upgrade --check` reports
+  whether a newer stable release exists and has a `win32-x64` archive and
+  downloads nothing; `upgrade` replaces exactly the executable named by the
+  `.xllock-receipt.json` the installer writes, after checking the archive
+  against `release-manifest.json` and `SHA256SUMS`, its entries, and the
+  candidate's `--version`. Kept from darty: one upgrade at a time through a
+  lock file beside the executable, the old executable renamed aside as
+  `.xllock-old-<pid>.exe` until a later upgrade removes it, refusal when
+  writes are redirected to app-private storage, and restore or a named
+  recovery step on failure. Dropped: other targets, Unix paths, the release
+  cache, and progress lines on stderr. The design is in
+  [ARCHITECTURE.md](ARCHITECTURE.md#xllock-upgrade).
+- **No automatic release checks.** `run` and `status` never use the network.
+  darty's `DARTY_NO_UPDATE_CHECK` disables only its incidental and
+  `version --check` checks, never an explicit `darty upgrade`; xllock has
+  only the explicit command, so it has no such variable and no cache.
+- **Test hooks are debug-only.** `XLLOCK_FIXTURE_RELEASE_ORIGIN` and
+  `XLLOCK_FIXTURE_RUNNING_VERSION` (darty's `DARTY_FIXTURE_*`) are compiled
+  under `debug_assertions` instead of a cargo feature, so plain `cargo test`
+  runs the upgrade tests; `publish.ps1` refuses a release executable that
+  names them.
+- **Dependencies, as darty's:** `reqwest` (blocking, rustls with the
+  platform verifier, so aws-lc-rs and a Tokio runtime come with it, plus
+  `system-proxy` so `upgrade` reads the Windows system proxy settings as the
+  installer's `Invoke-WebRequest` does), `flate2` (pure-Rust backend), and
+  `tar`. The lock is std `File::try_lock`, not darty's `fs4`.
+- **The archive rule tolerates added files** (review on 2026-12-14). The
+  installer and `upgrade` require one `xllock.exe` and one `LICENSE.md` and
+  accept other entries only as plain top-level regular files that are not
+  executables, which they never extract or run; directories, links, nested
+  paths, and a second `.exe` are refused, within 16 entries. A rule frozen
+  into installed clients as "exactly these two files" would make any later
+  addition break their `upgrade`. `complete-github-release.ps1` still
+  requires each release's exact contents.
+- **Verified on 2026-12-14** on this machine with `cargo test`: against a
+  loopback fixture release, `--check` reports newer and current releases
+  and downloads nothing; `upgrade` replaces the running executable and
+  rewrites the receipt; a checksum mismatch or a candidate reporting another
+  version leaves the executable and receipt byte-identical; no receipt, a
+  mismatched receipt, or a held upgrade lock is refused before any request.
+  The release bundle's own evidence is under M3.
+  **Unverified:** an upgrade from a real GitHub release (none is published),
+  GitHub's redirects to its asset host under `https_only`, the
+  `system-proxy` behaviour (whether `upgrade` finds and uses a configured
+  system or PAC proxy as `Invoke-WebRequest` does; no proxy was tried), TLS
+  inspection in between, and the redirection refusal in a real packaged-app
+  shell.
+
 The design these decisions lead to is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Milestones
@@ -258,29 +311,53 @@ Next action: change the `excel` skill's hidden-Excel helper to save to
 
 ### M3 - release (written, no release cut)
 
-Tag-driven, as in `xlclean`: pushing `v<version>` runs
-`.github/workflows/release.yml`, which reuses `ci.yml`, then builds and
-certifies on Windows with `scripts/publish.ps1` and creates the GitHub
-release from a separate job that alone has `contents: write`. The release
-holds `xllock-<version>-win-x64.zip` (only `xllock.exe`), `SHA256SUMS.txt`,
-`install.ps1`, and `verify-windows-install.ps1`; the install commands are in
-[README.md](README.md#install). Windows x64 only until another target is
-needed.
+Rewritten on 2026-12-14 from the tag-push flow to `darty`'s: **Release** is
+dispatched by hand, with no tag for a build-only candidate run or with an
+existing `vX.Y.Z` tag to publish it. A tagged run requires a successful `CI`
+run on `main` for the tag's exact commit (push or dispatch, by the owner),
+reruns the CI checks, builds and certifies the bundle on `windows-2025` with
+`scripts/publish.ps1`, and publishes through
+`scripts/complete-github-release.ps1` from the only job with
+`contents: write`. The bundle is `xllock-<version>-win32-x64.tar.gz`
+(`xllock.exe` and `LICENSE.md`), `install.ps1`, `SHA256SUMS`, and
+`release-manifest.json`. [docs/release.md](docs/release.md) is the runbook.
+Windows x64 only until another target is needed.
 
-- **Verified locally on 2026-12-14:** `publish.ps1 0.1.0` built the archive,
-  and `test-artifact.ps1` rejected a tampered checksum, installed twice under
-  Windows PowerShell 5.1, and ran `status`, a publishing `run`, and a
-  `base_moved` refusal with the installed executable. `publish.ps1` refused
-  a version other than `Cargo.toml`'s and an existing version folder.
-  `verify-windows-install.ps1` ran from an independent process and passed
-  everything but `PATH` resolution, which was not set up.
-- **Unverified:** the workflow itself. No tag has been pushed, so the
-  reusable CI call, the artifact hand-off, and `gh release create` have not
-  run on GitHub.
-- **Before the first release:** the license (open decision below), and
-  whether the archive must carry the license and third-party notices of the
-  Rust dependencies, as `xlclean`'s does. The installer accepts an archive
-  holding `xllock.exe` alone; adding files means changing it.
+Decided: CI evidence is a `ci.yml` run, not `darty`'s `ci/validated-source`
+commit status. That status exists in `darty` because its manual checks were
+missing from the merge summary; xllock's CI runs on pushes to `main`, so the
+run itself is the evidence and no job needs `statuses: write`.
+
+- **Verified locally on 2026-12-14:** both workflows parse as YAML; the
+  pinned `checkout`, `upload-artifact` and `download-artifact` SHAs are the
+  `v5` tags' commits (read through `gh api`).
+  `complete-github-release.tests.ps1` passed on hand-made bundles under
+  `.tmp/`: a good bundle, a missing, extra or tampered asset, an installer
+  differing from source, an archive with other contents, a manifest of
+  another version or commit, a tag that does not match the bundle, a
+  prerelease tag, and, against a fake `gh`, a new release, an interrupted
+  upload resumed without replacing assets, a published release verified
+  without change, differing remote bytes, an incomplete published release,
+  an unexpected asset, an uncertain lookup, and a moved tag; the suite's 19
+  cases pass.
+- **Verified locally on 2026-12-14 with the rewritten `publish.ps1`:**
+  `publish.ps1 0.1.0` built the tar.gz bundle, `test-artifact.ps1` passed
+  under Windows PowerShell 5.1 (install, reinstall, receipt, a run on
+  placeholder files, and the installed executable's offline upgrade
+  refusals), and `complete-github-release.ps1 -VerifyOnly` accepted that
+  bundle. After the archive-rule change the same run also had the bundled
+  installer accept a repacked archive with an extra `THIRD-PARTY-NOTICES.txt`
+  and refuse a nested path and a second `.exe`; the installed release
+  executable, built with `system-proxy` on a machine with no system proxy
+  enabled, reached `github.com` over TLS and reported
+  `upgrade_release_invalid` for the missing manifest.
+- **Unverified:** `actionlint` was not available, so the workflows were not
+  linted. Nothing has run on GitHub: no candidate run (possible only once
+  this `release.yml` is on `main`), so the CI-evidence query, the reusable
+  CI call with `source_sha`, the artifact hand-off, the bundle built on
+  `windows-2025`, and `gh release` against a real draft are all untried.
+- **Next action:** after this lands on `main`, dispatch a candidate run and
+  review its `xllock-release` artifact.
 
 ## Open decisions
 
@@ -307,8 +384,13 @@ needed.
   following `ambiguous_latest`). Decide when a real child does this.
 - **Owner file layout.** Observe a non-ASCII user name in Excel's owner file
   and decode it, or keep reporting ASCII names only.
-- **License.** Not chosen. `xldif` uses Elastic-2.0. The repository is
-  public, so the first release (M3) waits for it.
+- **Third-party notices in the archive.** `xllock.exe` statically links Rust
+  dependencies under Apache-2.0, ISC, MIT, and BSD-3-Clause, whose
+  attribution terms may require shipping their notices. Decide whether the
+  archive carries a notices file beside `LICENSE.md`. The tolerant archive
+  rule exists so that adding one later does not break `upgrade` in installed
+  versions; `complete-github-release.ps1`'s exact inventory would change
+  with it.
 
 ## Out of scope
 
