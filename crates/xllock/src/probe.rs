@@ -11,17 +11,34 @@ const FILE_SHARE_READ: u32 = 1;
 const FILE_SHARE_WRITE: u32 = 2;
 const FILE_SHARE_DELETE: u32 = 4;
 
-/// True when opening `path` for read with no sharing is refused with a
-/// sharing violation: some program holds it open, as Excel does a workbook
-/// it has open for editing. A read-only open in Excel holds no handle and is
-/// not caught. A file that does not exist is not open.
-pub fn open_elsewhere(path: &Path) -> std::io::Result<bool> {
+/// What the sharing probe found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    /// Another program holds the file open.
+    Open,
+    /// Nobody else holds it; its size, read from the probe's own handle.
+    Closed {
+        len: u64,
+    },
+    Missing,
+}
+
+/// Opens `path` for read with no sharing. A sharing violation means some
+/// program holds it open, as Excel does a workbook it has open for editing.
+/// A read-only open in Excel holds no handle and is not caught.
+pub fn probe(path: &Path) -> std::io::Result<Probe> {
     match OpenOptions::new().read(true).share_mode(0).open(path) {
-        Ok(_) => Ok(false),
-        Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(file) => Ok(Probe::Closed { len: file.metadata()?.len() }),
+        Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(Probe::Open),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Probe::Missing),
         Err(e) => Err(e),
     }
+}
+
+/// True when [`probe`] finds `path` open in another program. A file that
+/// does not exist is not open.
+pub fn open_elsewhere(path: &Path) -> std::io::Result<bool> {
+    probe(path).map(|p| p == Probe::Open)
 }
 
 /// The user name in Excel's owner file `~$<file>` beside `path`, if there is

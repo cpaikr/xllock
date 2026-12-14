@@ -109,6 +109,10 @@ pub enum Error {
     InvalidBase {
         base: String,
     },
+    /// `audit --root` names no folder.
+    InvalidRoot {
+        root: PathBuf,
+    },
     Io {
         action: &'static str,
         path: PathBuf,
@@ -167,7 +171,9 @@ impl Error {
             Self::ChildFailed { .. } => ErrorCode::ChildFailed,
             Self::BaseModified { .. } => ErrorCode::BaseModified,
             Self::PublishFailed { .. } => ErrorCode::PublishFailed,
-            Self::InvalidBase { .. } | Self::ReservedName { .. } => ErrorCode::InvalidInvocation,
+            Self::InvalidBase { .. } | Self::InvalidRoot { .. } | Self::ReservedName { .. } => {
+                ErrorCode::InvalidInvocation
+            }
             Self::Io { .. } => ErrorCode::IoError,
         }
     }
@@ -230,6 +236,7 @@ impl Error {
                 format!("the series name {name} is a Windows reserved device name; xllock refuses it")
             }
             Self::InvalidBase { base } => format!("--base {base} is not an existing version of the series"),
+            Self::InvalidRoot { root } => format!("--root {} is not an existing folder", root.display()),
             Self::Io { action, path, source } => format!("could not {action} {}: {source}", path.display()),
         }
     }
@@ -248,6 +255,7 @@ impl Error {
             Self::BaseModified { .. } => "tell the person; the base may need restoring from a backup",
             Self::PublishFailed { .. } => "make sure the command closed its output and the name is free, then retry",
             Self::InvalidBase { .. } => "pass the file name of an existing version of the same series",
+            Self::InvalidRoot { .. } => "pass an existing folder, or omit --root to audit the current folder",
             Self::ReservedName { .. } => "rename the workbook series; names such as CON, NUL, or COM1 are not allowed",
             Self::Io { .. } => return None,
         })

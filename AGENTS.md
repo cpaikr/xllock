@@ -11,9 +11,14 @@
   network. The one exception there is moving the child's finished output
   from `.xllock/staging/` into the series folder, never over an existing
   file.
-- `upgrade` is the one command that uses the network and the one that writes
-  outside `.xllock/`: it replaces xllock's own receipt-managed executable
-  and receipt in the installation folder. It never touches a workbook.
+- `audit` and `hook` only list folders and read ledgers: they never open
+  or hash a workbook and never touch the network. `audit` writes nothing;
+  `hook` writes one small cache file per root folder in the system temp
+  folder (`%TEMP%\xllock\hook-<hash>.json`) and nothing else.
+- `upgrade` is the one command that uses the network, and the only other
+  one that writes outside `.xllock/`: it replaces xllock's own
+  receipt-managed executable and receipt in the installation folder. It
+  never touches a workbook.
 
 ## Read first
 
@@ -33,7 +38,9 @@
 
 - The process contract is a compatibility surface: one newline-terminated
   stdout document per invocation, stable `error.code` values, and exit codes
-  0/1/2. Keep its shape aligned with `../xldif`.
+  0/1/2. Keep its shape aligned with `../xldif`. `hook` is the documented
+  exception, and its exit status and stderr paragraph are a surface of
+  their own that harness hooks depend on.
 - A fact about Excel or Windows file behavior is verified only after it has
   been observed. Until then it stays marked unverified in the plan or the
   architecture.

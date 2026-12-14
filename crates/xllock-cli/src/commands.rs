@@ -2,12 +2,13 @@
 //! process contract's JSON.
 
 use std::os::windows::io::AsRawHandle as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use xllock::Error;
+use xllock::audit::{Audit, Limits};
 use xllock::error::{ChildFailure, NoSeriesReason, PublishBlock};
 use xllock::run::{ChildEnd, Finished, Publication, Request};
 use xllock::series::SeriesRef;
@@ -21,11 +22,19 @@ pub struct Output {
     pub warnings: Vec<Warning>,
 }
 
-pub fn run(command: Command) -> Result<Output, Failure> {
+/// Runs a JSON command. `started` is when xllock started, which the
+/// ledger's timings count from.
+pub fn run(command: Command, started: Instant) -> Result<Output, Failure> {
     match command {
-        Command::Run(args) => run_child(args),
+        Command::Run(args) => run_child(args, started),
         Command::Status(args) => xllock::status::status(&args.series).map(status_json).map_err(|e| failure(&e)),
+        Command::Audit(args) => {
+            let root = args.root.unwrap_or_else(|| PathBuf::from("."));
+            let limits = Limits { max_depth: Limits::DEFAULT_DEPTH, deadline: None };
+            xllock::audit::audit(&root, limits).map(audit_json).map_err(|e| failure(&e))
+        }
         Command::Upgrade(args) => crate::upgrade::run(args.check),
+        Command::Hook => unreachable!("main runs hook outside the JSON contract"),
     }
 }
 
@@ -77,7 +86,8 @@ const TEST_SKIP_CHILD_JOB: &str = "XLLOCK_TEST_SKIP_CHILD_JOB";
 /// and a killed process leaves its job before its handles close, so the
 /// wait also covers `files` (the staged output and the base) being held.
 fn run_contained(command: &mut Process, outer: &win32job::Job, files: [&Path; 2]) -> ChildEnd {
-    let not_started = |exit| ChildEnd { exit: Err(exit), still_running: Vec::new() };
+    let spawned = Instant::now();
+    let not_started = |exit| ChildEnd { exit: Err(exit), child: spawned.elapsed(), still_running: Vec::new() };
     let mut info = win32job::ExtendedLimitInfo::new();
     info.limit_kill_on_job_close();
     let job = match win32job::Job::create_with_limit_info(&info) {
@@ -96,6 +106,7 @@ fn run_contained(command: &mut Process, outer: &win32job::Job, files: [&Path; 2]
         return not_started(std::io::Error::other(format!("could not contain the command in a job: {e}")));
     }
     let exit = child.wait().map(|s| s.code().expect("a Windows process always has an exit code"));
+    let child_time = spawned.elapsed();
     // Whether closing the job has anything to kill; an error counts as yes.
     let left_running = job.query_process_id_list().map_or(true, |pids| !pids.is_empty());
     drop(job);
@@ -118,13 +129,13 @@ fn run_contained(command: &mut Process, outer: &win32job::Job, files: [&Path; 2]
         waited_for_any |= !still_running.is_empty();
         let held = waited_for_any && files.iter().any(|f| xllock::probe::open_elsewhere(f).unwrap_or(false));
         if (still_running.is_empty() && !held) || std::time::Instant::now() >= deadline {
-            return ChildEnd { exit, still_running };
+            return ChildEnd { exit, child: child_time, still_running };
         }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
-fn run_child(args: RunArgs) -> Result<Output, Failure> {
+fn run_child(args: RunArgs, started: Instant) -> Result<Output, Failure> {
     let outer = join_kill_on_close_job()?;
     let request = Request {
         series: args.series,
@@ -132,6 +143,7 @@ fn run_child(args: RunArgs) -> Result<Output, Failure> {
         base: args.base,
         wait: Duration::from_secs(args.wait),
         holder: args.holder,
+        started,
     };
     let prepared = xllock::run::begin(request).map_err(|e| failure(&e))?;
     let (program, rest) = args.command.split_first().expect("clap requires a command");
@@ -198,6 +210,37 @@ fn status_json(s: Status) -> Output {
     Output { result, warnings: s.notices.into_iter().map(Warning::from).collect() }
 }
 
+fn audit_json(a: Audit) -> Output {
+    let series: Vec<Value> = a
+        .series
+        .into_iter()
+        .map(|m| {
+            json!({
+                "folder": path(&m.folder),
+                "name": m.name,
+                "extension": m.extension,
+                "lastPublished": m.last_published,
+                "unrecorded": m.unrecorded,
+            })
+        })
+        .collect();
+    let mut warnings = Vec::new();
+    if a.walk.truncated || a.walk.unreadable > 0 {
+        let mut causes = Vec::new();
+        if a.walk.truncated {
+            causes.push(format!("folders more than {} deep were not listed", Limits::DEFAULT_DEPTH));
+        }
+        if a.walk.unreadable > 0 {
+            causes.push(format!("{} folders could not be read", a.walk.unreadable));
+        }
+        warnings.push(Warning {
+            code: "walk_incomplete",
+            message: format!("{}; their series are not listed", causes.join(" and ")),
+        });
+    }
+    Output { result: json!({"root": path(&a.root), "series": series}), warnings }
+}
+
 fn opt_path(p: Option<&Path>) -> Value {
     p.map_or(Value::Null, |p| json!(path(p)))
 }
@@ -242,8 +285,9 @@ fn failure(e: &Error) -> Failure {
         }
         Error::ReservedName { name } => json!({"name": name}),
         Error::InvalidBase { base } => json!({"base": base}),
+        Error::InvalidRoot { root } => json!({"root": path(root)}),
         Error::Io { path: p, .. } => json!({"path": path(p)}),
     };
-    let usage = matches!(e, Error::InvalidBase { .. } | Error::ReservedName { .. });
+    let usage = matches!(e, Error::InvalidBase { .. } | Error::InvalidRoot { .. } | Error::ReservedName { .. });
     Failure::new(e.code().as_str(), e.message(), e.hint().map(str::to_owned), details, usage)
 }

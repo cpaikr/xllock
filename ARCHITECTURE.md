@@ -1,7 +1,9 @@
 # Architecture
 
-**Status: `run` and `status` are implemented (M1), and `upgrade` is
-implemented but has not yet replaced a real release.** The consumer skill
+**Status: `run` and `status` are implemented (M1), `audit` and `hook` are
+implemented for 0.1.2 but not yet released or wired into a harness, and
+`upgrade` is implemented but has not yet replaced a real release.** The
+consumer skill
 [`skills/xllock`](skills/xllock/SKILL.md) is written (M2) and the release
 flow published v0.1.1 (M3); [PLAN.md](PLAN.md) owns their
 status, decisions, open questions, and the next action. Facts about
@@ -32,6 +34,8 @@ skills/xllock ──(xllock …; JSON on stdout)──► crates/xllock-cli ─�
   - [run.rs](crates/xllock/src/run.rs): `begin` (steps 1-5 below) and
     `Prepared::finish` (steps 7-8), which bracket the child;
   - [status.rs](crates/xllock/src/status.rs): `status`;
+  - [audit.rs](crates/xllock/src/audit.rs): the bounded walk for managed
+    series and the unrecorded-member rule `audit` and `hook` share;
   - [error.rs](crates/xllock/src/error.rs): one error enum whose variants
     carry what the caller acts on, and the stable codes.
 - [`crates/xllock-cli`](crates/xllock-cli/src/main.rs) parses arguments
@@ -39,6 +43,8 @@ skills/xllock ──(xllock …; JSON on stdout)──► crates/xllock-cli ─�
   reference), joins the Job Object and runs the child
   ([commands.rs](crates/xllock-cli/src/commands.rs)), and owns stdout,
   stderr, and exit statuses ([envelope.rs](crates/xllock-cli/src/envelope.rs)).
+  [hook.rs](crates/xllock-cli/src/hook.rs) is `xllock hook` and its cache,
+  outside the envelope.
   Its second binary, `xllock-test-child`, is the child the process tests run;
   it is not part of a release. [upgrade.rs](crates/xllock-cli/src/upgrade.rs)
   and [release.rs](crates/xllock-cli/src/release.rs) are `xllock upgrade`,
@@ -52,9 +58,11 @@ output from the staging folder into the series folder. The child command
 edits the workbook however it likes (a hidden Excel instance, openpyxl,
 anything).
 
-The network is outside `run` and `status`: neither makes a request or checks
-for releases. Only `xllock upgrade` contacts `github.com`, and it changes
-only xllock's own installation folder, never a workbook or `.xllock/`.
+The network is outside `run`, `status`, `audit`, and `hook`: none makes a
+request or checks for releases. Only `xllock upgrade` contacts `github.com`,
+and it changes only xllock's own installation folder, never a workbook or
+`.xllock/`. `audit` writes nothing; `hook` writes one small cache file per
+root folder under the system temp folder and nothing else.
 
 ## Concepts
 
@@ -116,7 +124,8 @@ series is an invalid invocation (exit status 2). Then, in order:
    flag.
 4. **Refuse while open.** Probe every member by opening it for read with no
    sharing; a sharing violation means another program holds it open, as
-   Excel does a workbook open for editing. Fail with `open_elsewhere`,
+   Excel does a workbook open for editing. The probe's own handle gives
+   each closed member's size for step 5. Fail with `open_elsewhere`,
    listing each open member and, when Excel's owner file `~$<name>` names a
    user in plain ASCII, that user. The owner file is read with read, write,
    and delete sharing and never decides anything: one that outlived its
@@ -126,8 +135,8 @@ series is an invalid invocation (exit status 2). Then, in order:
    does not cause false refusals; the owner file's layout after the
    leading length byte, so names that are not ASCII are not reported.)
 5. **Refuse an ambiguous latest.** Without `--base`, if the newest member is
-   byte-identical to an older member (only members of the same size are
-   hashed), it is a copy saved under a newer name. Fail with
+   byte-identical to an older member (only members of the same size whose
+   first 64 KiB match are hashed), it is a copy saved under a newer name. Fail with
    `ambiguous_latest` and list them; the caller asks the person and retries
    with `--base`.
 6. **Run the child** with `XLLOCK_BASE`, `XLLOCK_OUTPUT` (the staged output
@@ -172,7 +181,11 @@ series is an invalid invocation (exit status 2). Then, in order:
    holder record, and release the lock. A ledger that cannot be written
    after a successful run is a `ledger_not_written` warning, not a failure.
 
-A refusal in steps 1-5 runs no child and writes no ledger line. A panic
+A refusal in steps 1-5 (`locked`, `base_moved`, `open_elsewhere`,
+`ambiguous_latest`) runs no child and appends one refusal line to the
+ledger, so contention can be measured from the ledgers afterwards. A
+`locked` refusal is appended without the lock. Invalid invocations,
+`no_series`, and `io_error` are not recorded. A panic
 inside xllock unwinds through the guards that remove the holder record and
 release the lock, and is reported as `internal_error`.
 
@@ -207,16 +220,37 @@ invocation by `run` and `status`.
 - **Staging.** `.xllock/staging/<run id>/`, one folder per run. xllock never
   deletes a staged workbook; `status` lists the ones failed runs left
   behind.
-- **Ledger.** `.xllock/<series>.jsonl`, one line per run that got past the
-  checks of steps 1-5, including a command that could not be started
-  (`child_failed`, null exit code): finish time, run id, holder label, pid, base and its SHA-256,
-  output name, outcome (`published`, `no_output`, `child_failed`,
-  `base_modified`, `publish_failed`), the staged output's SHA-256 when there
-  was one and it was hashed, and the child's exit code. Lines that do not
-  parse are skipped, and an append after a line that was cut short starts a
-  new line first.
-  When the ledger has entries but none published the newest member with its
-  current bytes, that member was saved outside xllock, usually by the
+- **Ledger.** `.xllock/<series>.jsonl`. A folder with a ledger is what makes
+  its series *managed* for `audit` and `hook`. Two kinds of line, told
+  apart by `outcome`:
+  - one per run that got past the checks of steps 1-5, including a command
+    that could not be started (`child_failed`, null exit code):
+    `finishedAt`, `runId`, `holder` (label), `pid`, `base` and
+    `baseSha256`, `output` (name), `outcome` (`published`, `no_output`,
+    `child_failed`, `base_modified`, `publish_failed`), `outputSha256` when
+    the staged output was hashed, `childExitCode`, and from 0.1.2
+    `waitedMs` (lock wait), `childMs` (from starting the child to its
+    exit), and `overheadMs` (xllock's own time from the start of `main` to
+    writing the line, less the wait and the child; it includes the wait for
+    descendants and leaves out the append itself, the check for newer
+    versions, and printing the result);
+  - one per refusal: `finishedAt`, `holder` (the refused caller's label),
+    `pid`, `outcome: "refused"`, `code` (`locked`, `base_moved`,
+    `open_elsewhere`, `ambiguous_latest`), `waitedMs`, `overheadMs`, and for
+    `locked` `heldBy` (`label`, `pid`, `runId` from the holder record, or
+    null when it could not be read), for `open_elsewhere` `open` (how many
+    members were open). A refusal has no run id, base, or output.
+
+  Lines written before 0.1.2 have no timing fields and still parse. Each
+  line is appended with one write to a file opened for appending only, so
+  lines appended at once by several processes never interleave (observed
+  on a local NTFS volume; *unverified* on a network share); a `locked`
+  refusal is appended without the lock. Lines that do not parse are
+  skipped, and an append after a line that was cut short starts a new line
+  first. Readers treat a refusal as publishing nothing:
+  `unrecorded_newest`, `audit`, and `hook` look only at run lines.
+  When the ledger has run lines but none published the newest member with
+  its current bytes, that member was saved outside xllock, usually by the
   person; `run` and `status` report it as an `unrecorded_newest` warning and
   carry on, since a person saving a new version is normal.
 
@@ -227,7 +261,8 @@ and two harnesses would then not see the same lock.
 ## What the lock does not cover
 
 - The lock is advisory. A writer that does not call xllock is not stopped;
-  the next run reports the version it left behind.
+  the next run reports the version it left behind, and `hook` reports it
+  after the next shell command in any session that runs the hook.
 - The person is not a lock holder. They can open or save a version while a
   child runs; the open-elsewhere check narrows that window but cannot close
   it, and the ledger warning is how the result shows up.
@@ -251,7 +286,10 @@ of this series (regular files only) left by runs other than one holding the
 lock before or after the staging scan, and the last 10 ledger entries. When
 the lock is held but the holder record cannot be read, the owner of each
 staged folder is unknown, so none is listed and a `staged_not_listed` warning
-says so. The
+says so. The ledger tail is the last 10 run lines; refusals are left out,
+so each entry keeps the shape it had before 0.1.2 (plus the timing fields),
+and the conditions a session would be refused for are reported directly
+above it. The
 lock reported is the one read after the scan; a run folder that disappears
 during the scan is skipped. It holds the lock only for the instant it takes to
 test it, so a `run` polling at that instant retries 100 ms later, and a
@@ -259,6 +297,101 @@ test it, so a `run` polling at that instant retries 100 ms later, and a
 member held open without read sharing cannot be hashed, so the ambiguity and
 ledger checks are skipped for it. It fails only with `no_series`,
 `invalid_invocation` (a reserved name), or `io_error`.
+
+## `xllock audit`
+
+`xllock audit [--root <dir>]` (default: the current folder) lists every
+managed series under the root and, for each, the members saved outside
+xllock. A series is managed when its folder has a ledger,
+`.xllock/<series>.jsonl`. A member is *unrecorded* when it sorts after the
+ledger's last published output (by stamp, then file name, as the series is
+ordered) and the ledger did not publish it. A ledger that published
+nothing, holding only failed runs or refusals, has no unrecorded members:
+the versions before xllock's first output were all made without it. Names
+only: `audit` never opens or hashes a workbook, reads whole ledgers, and
+writes nothing.
+
+The walk is breadth first and bounded: it does not enter `.git`, `.tmp`, or
+any other dot-folder (it only looks for `.xllock`), `node_modules`,
+`target`, or `AppData`, follows no link or junction, and lists folders at
+most 12 below the root. A folder it cannot list, or one past the depth
+limit, is passed over with a `walk_incomplete` warning. `AppData` is
+skipped because no series is managed there and, when the root is a user
+profile, it holds most of the folders. A root that is not an existing
+folder is an invalid invocation (`details.root`).
+
+The `result` is `root` and `series`, each with `folder`, `name`,
+`extension`, `lastPublished` (null when the ledger published nothing), and
+`unrecorded` (file names, oldest first), in the order the walk found the
+folders.
+
+## `xllock hook`
+
+The check for a hook that runs after every shell command in every agent
+session on the machine, so its cost is the main constraint. It is
+deliberately **outside the process contract**: no JSON, nothing on stdout.
+
+- The root is the current folder. stdin is never read.
+- Clean, or any failure (an internal error or panic, a cache or folder
+  that cannot be read, the 3-second deadline): nothing printed, exit
+  status 0. A hook never breaks or delays a session. The check runs on its
+  own thread; at the deadline xllock exits and the thread with it.
+- A member that is unrecorded (as `audit` defines it) and that no earlier
+  `hook` in this root reported: one paragraph on stderr, exit status 2. It
+  names each file by full path (at most 10, then a count) and says it was
+  saved outside xllock; if this session saved it, redo the write with
+  `xllock run` (see the xllock skill) and tell the user, and do not delete
+  it; if this session did not, ignore it.
+- An argument it does not know: one line on stderr, exit status 0.
+- Each unrecorded file is reported once per cache: the first `hook` in a
+  root remembers the unrecorded members already there without reporting
+  them, and later ones report only members not yet remembered.
+
+**Cache.** `%TEMP%\xllock\hook-<h>.json`, where `<h>` is the first 16 hex
+digits of the SHA-256 of the root's canonical path in lowercase. The walk
+also starts from the canonical path, so every spelling of a folder shares
+one cache with one spelling of each series folder, and every session in
+that root shares it too. It is JSON: `version` (1), `root` (that key; a
+mismatch is treated as no cache), `walkedAtMs`, `complete` (whether the
+walk listed every folder: none past its limits and none unreadable),
+`folders` (those with a `.xllock/` folder), `baseline` (folders still to
+be read once without reporting), and `seen` (remembered unrecorded file
+names, lowercase, by folder). It covers roots
+with no series too, so a negative result is cached and a big tree is not
+walked on every command; that is why it cannot live in a project's
+`.xllock/`. It is the only file `hook` writes: to `<name>.<pid>.tmp` beside
+it, then renamed over it, so a reader never sees half of it. Concurrent
+calls are safe; a lost update can at worst report a file once more.
+
+**Each call.** With a cache younger than the TTL (10 minutes, or
+`XLLOCK_HOOK_TTL_SECONDS`), a call lists only the cached folders: each
+`.xllock/` for ledgers, the folder's members, and each ledger read
+backwards from its end to the last published line (published outputs only
+get later, so the lines before it cannot decide). With no usable cache, or
+one past the TTL, it walks the root first, as `audit` does but stopping
+after 2 seconds, and saves the cache before reading any folder, so a call
+that reaches the deadline after a long walk does not walk again next time;
+what it found is kept and the walk is tried again after the next TTL. A
+folder found by an earlier walk stays while its `.xllock/` is there, even
+if this walk missed it. Every folder a first walk finds, and every folder a
+walk finds after an incomplete one (which may just not have reached it), is
+put in `baseline`: the first call that reads it remembers its unrecorded
+members without reporting them. After a complete walk a new folder is new
+to xllock and is reported. A folder that cannot be read keeps what it
+remembered and its place in `baseline`. A missing or corrupt cache starts over like a first call
+(remembering silently); a cache that exists but cannot be read now ends the
+call silently. If the cache cannot be written at all, every call is a first
+call and reports nothing.
+
+(*Unverified*: a shell started by a packaged desktop app can have
+`%TEMP%`, which is under `%LOCALAPPDATA%`, redirected to storage only that
+app sees. Each such app would then have its own cache, and a file would be
+reported once per app rather than once per machine.)
+
+A run publishes its output a moment before it appends the ledger line, so
+a hook in another session that reads the folder in between reports that
+output as saved outside xllock; the message tells a session that did not
+save it to ignore it.
 
 ## `xllock upgrade`
 
@@ -342,7 +475,10 @@ The release asset contract, which `scripts/publish.ps1` builds into
 
 ## Process contract
 
-Follows the automation-facing contract of `xldif` (version `1`).
+Follows the automation-facing contract of `xldif` (version `1`), for every
+command except `hook` (see [`xllock hook`](#xllock-hook)), which runs after
+every shell command and so prints nothing when clean and plain text on
+stderr with exit status 2 when it reports.
 
 - One newline-terminated JSON document on stdout per invocation:
   `{ok, command, result, warnings, error, metadata}`, with
@@ -366,7 +502,7 @@ Follows the automation-facing contract of `xldif` (version `1`).
   | `child_failed` | The child exited non-zero or did not start | `exitCode` (null if not started), `staged`, `baseChanged` | Read the child's output; nothing was published |
   | `base_modified` | The base's bytes changed while the child ran | `base`, `sha256Before`, `sha256After`, `staged` | Nothing was published; tell the person, the base may need restoring |
   | `publish_failed` | The staged output was not moved into the series | `staged`, `output`, `stillRunning` (pids, empty unless that was the cause) | The child left it open, the name was taken, or processes it started outlived the wait; close them and retry |
-  | `invalid_invocation` | Arguments do not parse, `--base` names no member, or the series name is a reserved device name (exit 2) | `base` or `name` | Fix the invocation |
+  | `invalid_invocation` | Arguments do not parse, `--base` names no member, `audit --root` names no folder, or the series name is a reserved device name (exit 2) | `base`, `root`, or `name` | Fix the invocation |
   | `io_error` | The file system refused something xllock needs | `path` | Report it |
   | `internal_error` | A bug in xllock | none | Report it |
   | `unmanaged_installation` | `upgrade`: no receipt beside the executable | `executable`, `receipt` | Reinstall with the release installer |
@@ -388,6 +524,8 @@ Follows the automation-facing contract of `xldif` (version `1`).
   `unrecorded_newest`, `newer_version_exists`, and `ledger_not_written`. A
   failure always has `warnings: []`, as in `xldif`, so a warning found
   before a failing step is not reported.
+- A successful `audit` returns `root` and `series`; its one warning is
+  `walk_incomplete`.
 
 ## What stays in the caller's skill
 

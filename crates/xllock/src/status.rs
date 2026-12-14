@@ -24,7 +24,9 @@ pub struct Status {
     pub duplicates_of_newest: Vec<String>,
     /// Staged outputs of this series that no running run owns.
     pub staged: Vec<PathBuf>,
-    /// The last [`LEDGER_TAIL`] entries, oldest first.
+    /// The last [`LEDGER_TAIL`] run entries, oldest first. Refusals are
+    /// left out: they are for measuring contention from the ledger file, and
+    /// the current refusal conditions are reported above.
     pub ledger: Vec<Entry>,
     pub notices: Vec<Notice>,
 }
@@ -47,11 +49,11 @@ pub enum LockState {
 pub fn status(path: &Path) -> Result<Status, Error> {
     let series = SeriesRef::from_path(path).map_err(|reason| Error::not_a_series(path, reason))?;
     let members = series.members().map_err(Error::io("list", series.dir()))?;
-    let Some((newest, older)) = members.split_last() else {
+    let Some(newest) = members.last() else {
         return Err(Error::NoSeries { path: path.to_path_buf(), reason: NoSeriesReason::NoMembers });
     };
     let before = lock_state(&series)?;
-    let open = open_members(series.dir(), &members)?;
+    let probed = open_members(series.dir(), &members)?;
     let newest_path = series.dir().join(&newest.file);
     // A newest member held open without read sharing cannot be hashed:
     // neither the copy check nor the ledger check can be made.
@@ -61,7 +63,7 @@ pub fn status(path: &Path) -> Result<Status, Error> {
         Err(e) => return Err(Error::io("hash", newest_path)(e)),
     };
     let duplicates_of_newest = match newest_digest {
-        Some(digest) => duplicates_of(series.dir(), newest, digest, older)?,
+        Some(digest) => duplicates_of(series.dir(), &members, &probed.sizes, digest)?,
         None => Vec::new(),
     };
     // A run that holds the lock before or after the scan owns its staged
@@ -80,9 +82,9 @@ pub fn status(path: &Path) -> Result<Status, Error> {
         }
     }
     let ledger_path = series.ledger_path();
-    let mut entries = ledger::read(&ledger_path).map_err(Error::io("read", &ledger_path))?;
+    let lines = ledger::read(&ledger_path).map_err(Error::io("read", &ledger_path))?;
     let mut notices: Vec<Notice> =
-        newest_digest.and_then(|d| unrecorded_newest(&entries, &newest.file, d)).into_iter().collect();
+        newest_digest.and_then(|d| unrecorded_newest(&lines, &newest.file, d)).into_iter().collect();
     // A run holds the lock but its record could not be read, so which
     // staged folder is its own is unknown: none is called a leftover.
     if owner_unknown && !staged.is_empty() {
@@ -94,8 +96,9 @@ pub fn status(path: &Path) -> Result<Status, Error> {
                 .to_owned(),
         });
     }
+    let mut entries: Vec<Entry> = lines.into_iter().filter_map(|line| line.run().cloned()).collect();
     let ledger = entries.split_off(entries.len().saturating_sub(LEDGER_TAIL));
-    Ok(Status { series, members, lock, open, duplicates_of_newest, staged, ledger, notices })
+    Ok(Status { series, members, lock, open: probed.open, duplicates_of_newest, staged, ledger, notices })
 }
 
 fn lock_state(series: &SeriesRef) -> Result<LockState, Error> {

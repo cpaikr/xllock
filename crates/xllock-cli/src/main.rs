@@ -1,10 +1,12 @@
 //! `xllock`: the process boundary. Parses arguments, runs one command, and
 //! writes exactly one stdout document: a JSON envelope, or plain text for
-//! help and `--version`. Only the child's output goes to stderr.
+//! help and `--version`. Only the child's output goes to stderr. `hook` is
+//! the exception: it writes nothing to stdout and its report to stderr.
 
 mod cli;
 mod commands;
 mod envelope;
+mod hook;
 mod release;
 mod upgrade;
 
@@ -16,7 +18,7 @@ use std::sync::{Mutex, Once};
 use clap::Parser as _;
 use clap::error::ErrorKind;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Command};
 use crate::envelope::{Envelope, Failure};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -34,8 +36,9 @@ fn command_name(argv: &[String]) -> String {
 static PANIC: Mutex<Option<String>> = Mutex::new(None);
 
 /// Replaces the default panic hook, which writes to stderr, so a panic's
-/// message and location end up in the JSON document instead.
-fn silence_panics() {
+/// message and location end up in the JSON document instead, or, for
+/// `hook`, nowhere.
+pub fn silence_panics() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         std::panic::set_hook(Box::new(|info| {
@@ -58,6 +61,7 @@ fn guarded<T>(run: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
 }
 
 fn main() -> ExitCode {
+    let started = std::time::Instant::now();
     let argv_os: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let Some(argv) = argv_os.iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<String>>>() else {
         let failure =
@@ -75,6 +79,14 @@ fn main() -> ExitCode {
             write_stdout(&e.to_string());
             return ExitCode::SUCCESS;
         }
+        // `hook` is outside the JSON contract and must never fail a
+        // session: an argument it does not know is reported on stderr with
+        // exit status 0.
+        Err(e) if command_name(&argv) == "hook" => {
+            let mut err = std::io::stderr().lock();
+            let _ = writeln!(err, "xllock hook: {}", e.to_string().lines().next().unwrap_or("invalid arguments"));
+            return ExitCode::SUCCESS;
+        }
         Err(e) => {
             let rendered = e.to_string();
             let message =
@@ -90,8 +102,11 @@ fn main() -> ExitCode {
             return ExitCode::from(failure.exit_code());
         }
     };
+    if let Command::Hook = cli.command {
+        return hook::run();
+    }
     let name = cli.command.name();
-    match guarded(|| commands::run(cli.command)) {
+    match guarded(|| commands::run(cli.command, started)) {
         Ok(output) => {
             write_stdout(&Envelope::success(name, output.result, &output.warnings).render(cli.pretty));
             ExitCode::SUCCESS

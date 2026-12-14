@@ -27,6 +27,19 @@ pub struct Series {
     pub versions: Vec<Version>,
 }
 
+/// `lead.xlsx`: the series' name for its files under `.xllock/`.
+fn key(name: &str, extension: &str) -> String {
+    format!("{}.{extension}", name.to_lowercase())
+}
+
+impl Series {
+    /// The series' name for its files under `.xllock/`, as
+    /// [`SeriesRef::key`].
+    pub fn key(&self) -> String {
+        key(&self.name, &self.extension)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
     pub file: String,
@@ -36,6 +49,18 @@ pub struct Version {
 }
 
 impl Version {
+    /// The version a member file name stands for, or `None` for a name
+    /// that is not a stamped workbook.
+    pub fn parse(file: &str) -> Option<Self> {
+        parse(file).ok().flatten().map(|p| p.version)
+    }
+
+    /// Whether this version sorts after `other` in its series: a later
+    /// stamp, or the same stamp and a later file name.
+    pub fn is_after(&self, other: &Self) -> bool {
+        (self.stamp, &self.file) > (other.stamp, &other.file)
+    }
+
     /// This version's file name with another stamp, everything else kept as
     /// it is spelled: `Lead_261210_1600_review.xlsx` becomes
     /// `Lead_261210_1642_review.xlsx`.
@@ -193,7 +218,7 @@ impl SeriesRef {
     /// lowercase because membership ignores case, so every spelling of the
     /// series takes the same lock even in a case-sensitive folder.
     pub fn key(&self) -> String {
-        format!("{}.{}", self.name.to_lowercase(), self.extension)
+        key(&self.name, &self.extension)
     }
 
     /// The `.xllock/` folder beside the members.
@@ -229,28 +254,33 @@ impl SeriesRef {
     /// The members in the folder now, oldest first. A missing folder has
     /// none.
     pub fn members(&self) -> std::io::Result<Vec<Version>> {
-        let entries = match std::fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let mut files = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            if entry.file_type()?.is_file()
-                && let Ok(name) = entry.file_name().into_string()
-            {
-                files.push(name);
-            }
-        }
-        let grouping = group(files.iter().map(String::as_str));
-        Ok(grouping
+        Ok(list(&self.dir)?
             .series
             .into_iter()
             .find(|s| self.matches(&s.name, &s.extension))
             .map(|s| s.versions)
             .unwrap_or_default())
     }
+}
+
+/// The workbooks in `dir` now, sorted into series. A missing folder has
+/// none.
+pub fn list(dir: &Path) -> std::io::Result<Grouping> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Grouping::default()),
+        Err(e) => return Err(e),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && let Ok(name) = entry.file_name().into_string()
+        {
+            files.push(name);
+        }
+    }
+    Ok(group(files.iter().map(String::as_str)))
 }
 
 #[cfg(test)]
