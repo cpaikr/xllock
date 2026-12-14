@@ -1,36 +1,43 @@
 name: CI
 
 on:
+  # A dispatch on main is release evidence for that exact commit, as is a push
+  # to main; see docs/release.md.
   workflow_dispatch:
   # Never pull_request_target: untrusted code must not see a write token.
   pull_request:
   push:
     branches: [main]
-  # release.yml runs the same checks on a release tag before building.
+  # release.yml runs the same checks on the commit it releases.
   workflow_call:
+    inputs:
+      source_sha:
+        description: Commit to check out; defaults to the triggering commit
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
   # github.workflow names the caller under workflow_call, so a release run
-  # does not cancel, or get cancelled by, the CI run of the same commit, and
-  # github.ref keeps two release tags on one commit apart.
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  # does not cancel, or get cancelled by, the CI run of the same commit.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.source_sha || github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: true
 
 jobs:
   check:
+    # Every run needs the owner as both the original and the re-run actor.
     # Pull request runs start only for the owner's own same-repository pull
     # requests; anyone else's is reviewed first and run by workflow_dispatch.
-    # The triggering actor is checked so a re-run by someone else does not
-    # reuse an owner-authored event.
     if: >-
-      github.event_name != 'pull_request' || (
-        github.event.pull_request.user.login == 'sjunepark' &&
-        github.actor == 'sjunepark' &&
-        github.triggering_actor == 'sjunepark' &&
-        github.event.pull_request.head.repo.full_name == github.repository
+      github.actor == 'sjunepark' &&
+      github.triggering_actor == 'sjunepark' && (
+        github.event_name != 'pull_request' || (
+          github.event.pull_request.user.login == 'sjunepark' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        )
       )
     # Windows only: xllock is built on Job Objects, Windows share modes and
     # Windows file locks, so the workspace neither builds nor tests elsewhere.
@@ -42,6 +49,8 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          # Empty outside workflow_call: the event's default ref.
+          ref: ${{ inputs.source_sha }}
           persist-credentials: false
       - name: Set up Rust 1.92
         run: rustup toolchain install 1.92.0 --profile minimal --component clippy,rustfmt
