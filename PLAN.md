@@ -234,16 +234,16 @@ gives identical bytes is *unverified* (no Excel save was observed); if it
 does not, this matters only for copy-only children. See the open decision
 below.
 
-### M2 - consumer side (next)
+### M2 - consumer side (in progress)
 
-Next action: write `skills/xllock/SKILL.md` from the `error.code` table and
-the run sequence in ARCHITECTURE.md, then change the `excel` skill's
-hidden-Excel helper to save to `XLLOCK_OUTPUT` and hold its Excel in a
-kill-on-close job.
+Written on 2026-12-14: [skills/xllock](skills/xllock/SKILL.md), with
+`references/usage.md` and `references/installation.md`, from the `error.code`
+table, the run sequence, and the caller obligations below. Not yet tried by
+an agent on a real series.
 
+Next action: change the `excel` skill's hidden-Excel helper to save to
+`XLLOCK_OUTPUT` and hold its Excel in a kill-on-close job.
 
-- `skills/xllock/SKILL.md`: when a write must go through `xllock run`, and
-  what to do for each `error.code`.
 - In the `excel` skill's source: route writes to a shared series through
   `xllock run`; for such a series replace "work in the user's session or ask
   them to close it" with asking only; make the hidden-Excel helper save to
@@ -256,11 +256,31 @@ kill-on-close job.
 - Try it on one engagement, then add two lines to that engagement's
   instructions naming its shared workbooks.
 
-### M3 - release
+### M3 - release (written, no release cut)
 
-GitHub Releases with checksums and a PowerShell installer, following the
-standalone CLI distribution practice. Windows x64 only until another target
-is needed.
+Tag-driven, as in `xlclean`: pushing `v<version>` runs
+`.github/workflows/release.yml`, which reuses `ci.yml`, then builds and
+certifies on Windows with `scripts/publish.ps1` and creates the GitHub
+release from a separate job that alone has `contents: write`. The release
+holds `xllock-<version>-win-x64.zip` (only `xllock.exe`), `SHA256SUMS.txt`,
+`install.ps1`, and `verify-windows-install.ps1`; the install commands are in
+[README.md](README.md#install). Windows x64 only until another target is
+needed.
+
+- **Verified locally on 2026-12-14:** `publish.ps1 0.1.0` built the archive,
+  and `test-artifact.ps1` rejected a tampered checksum, installed twice under
+  Windows PowerShell 5.1, and ran `status`, a publishing `run`, and a
+  `base_moved` refusal with the installed executable. `publish.ps1` refused
+  a version other than `Cargo.toml`'s and an existing version folder.
+  `verify-windows-install.ps1` ran from an independent process and passed
+  everything but `PATH` resolution, which was not set up.
+- **Unverified:** the workflow itself. No tag has been pushed, so the
+  reusable CI call, the artifact hand-off, and `gh release create` have not
+  run on GitHub.
+- **Before the first release:** the license (open decision below), and
+  whether the archive must carry the license and third-party notices of the
+  Rust dependencies, as `xlclean`'s does. The installer accepts an archive
+  holding `xllock.exe` alone; adding files means changing it.
 
 ## Open decisions
 
@@ -287,7 +307,8 @@ is needed.
   following `ambiguous_latest`). Decide when a real child does this.
 - **Owner file layout.** Observe a non-ASCII user name in Excel's owner file
   and decode it, or keep reporting ASCII names only.
-- **License.** Not chosen. `xldif` uses Elastic-2.0.
+- **License.** Not chosen. `xldif` uses Elastic-2.0. The repository is
+  public, so the first release (M3) waits for it.
 
 ## Out of scope
 

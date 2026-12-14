@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Derive the version from the tag
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Format, lint, and test
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build and certify
+    needs: [version, verify]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.92.0
+      CARGO_TERM_COLOR: always
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Set up Rust 1.92
+        run: rustup toolchain install 1.92.0 --profile minimal
+      # Fails when the tag disagrees with the workspace version; installs the
+      # archive with the release installer and runs the installed executable.
+      - name: Build and certify release assets
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/publish.ps1 -Version $env:VERSION
+      - name: Upload release assets
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: release-assets
+          path: target/publish/${{ env.VERSION }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download certified assets
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: release-assets
+          path: release
+
+      # Published tags and assets are immutable: this fails rather than
+      # replaces if the release already exists. Corrections use a new version.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # The install guide resolves the latest release, so a pre-release
+          # version must never become it.
+          case "$VERSION" in
+            *-*) channel="--prerelease --latest=false" ;;
+            *) channel="" ;;
+          esac
+          gh release create "$TAG" release/* \
+            --verify-tag \
+            --title "xllock $VERSION" \
+            --generate-notes $channel

@@ -1,10 +1,11 @@
 # Architecture
 
 **Status: `run` and `status` are implemented (M1).** The consumer skill
-`skills/xllock` does not exist yet; it is milestone M2 in
-[PLAN.md](PLAN.md), which also owns decisions, open questions, and the next
-action. Facts about Windows and Excel were observed in the M0 spike (results
-in PLAN.md) except those marked *unverified*.
+[`skills/xllock`](skills/xllock/SKILL.md) is written (M2) and the release
+workflow is written but has not run (M3); [PLAN.md](PLAN.md) owns their
+status, decisions, open questions, and the next action. Facts about
+Windows and Excel were observed in the M0 spike (results in PLAN.md) except
+those marked *unverified*.
 
 ## Boundaries
 
