@@ -168,6 +168,9 @@ fn publishes_the_next_version_named_by_the_current_time() {
     assert_eq!((ledger[0]["outcome"].as_str(), ledger[0]["output"].as_str()), (Some("published"), Some(output)));
     assert_eq!(ledger[0]["outputSha256"], result["output"]["sha256"]);
     assert_eq!(ledger[0]["baseSha256"].as_str(), Some(sha256_of(&result["base"]["sha256"])));
+    for timing in ["waitedMs", "childMs", "overheadMs"] {
+        assert!(ledger[0][timing].is_u64(), "{timing}: {}", ledger[0]);
+    }
     // The empty run folder and the holder record are gone.
     assert_eq!(std::fs::read_dir(w.path(".xllock/staging")).unwrap().count(), 0);
     assert!(!w.path(".xllock/lead.xlsx.holder.json").exists());
@@ -258,6 +261,25 @@ fn two_concurrent_runs_take_turns() {
     assert_eq!(w.read(later["output"]["file"].as_str().unwrap()), format!("v1+{first}+{second}"));
     // The base, the two outputs, and the log.
     assert_eq!(w.files().len(), 4);
+
+    // Both children slept 600 ms; the later run waited for the earlier one.
+    let ledger = w.ledger("lead.xlsx");
+    assert!(ledger.iter().all(|e| e["childMs"].as_u64().unwrap() >= 600), "{ledger:?}");
+    assert!(ledger[1]["waitedMs"].as_u64().unwrap() >= 500, "{ledger:?}");
+    assert!(ledger[0]["overheadMs"].as_u64().unwrap() < ledger[1]["waitedMs"].as_u64().unwrap(), "{ledger:?}");
+}
+
+/// The one line of `ledger` with `outcome: refused`, checked for the fields
+/// every refusal has.
+fn refusal<'a>(ledger: &'a [Value], code: &str) -> &'a Value {
+    let refused: Vec<&Value> = ledger.iter().filter(|e| e["outcome"] == "refused").collect();
+    assert_eq!(refused.len(), 1, "{ledger:?}");
+    let line = refused[0];
+    assert_eq!(line["code"], code, "{line}");
+    assert!(line["finishedAt"].is_string() && line["pid"].is_u64(), "{line}");
+    assert!(line["waitedMs"].is_u64() && line["overheadMs"].is_u64(), "{line}");
+    assert!(line.get("runId").is_none() && line.get("base").is_none(), "{line}");
+    line
 }
 
 #[test]
@@ -288,11 +310,44 @@ fn a_held_lock_is_reported_with_its_holder_and_refused_after_wait() {
     assert_eq!(error["details"]["holder"]["label"], "session A");
     assert!(error["message"].as_str().unwrap().contains("session A"), "{error}");
     assert!(!w.path("ran").exists());
+    // Recorded without the lock, naming who held it.
+    let line = refusal(&w.ledger("lead.xlsx"), "locked").clone();
+    assert_eq!((line["holder"].as_str(), line["heldBy"]["label"].as_str()), (Some("session B"), Some("session A")));
+    assert_eq!(line["heldBy"]["pid"].as_u64(), Some(u64::from(holder.id())));
+    assert!(line["waitedMs"].as_u64().unwrap() >= 1000, "{line}");
 
     std::fs::write(&release, "").unwrap();
     let held = Run::from(holder.wait_with_output().unwrap());
     held.ok();
-    assert_eq!(status(series)["lock"], serde_json::json!({"held": false}));
+    let s = status(series);
+    assert_eq!(s["lock"], serde_json::json!({"held": false}));
+    // status lists runs only; the refusal stays in the ledger file.
+    assert_eq!(s["ledger"].as_array().map(Vec::len), Some(1), "{s}");
+    assert_eq!(s["ledger"][0]["outcome"], "published");
+    assert_eq!(w.ledger("lead.xlsx").len(), 2);
+}
+
+#[test]
+fn concurrent_locked_refusals_are_each_one_whole_line() {
+    let w = Work::new();
+    let base = w.file("Lead_261201_0900.xlsx", "v1");
+    let series = base.to_str().unwrap();
+    let (ready, release) = (w.arg("ready"), w.arg("release"));
+    let holder = spawn(&["--series", series], &[&format!("touch={ready}"), &format!("wait-for={release}")]);
+    wait_for("the child to start", || Path::new(&ready).exists());
+    let label = "x".repeat(3000);
+    let refused: Vec<Child> =
+        (0..8).map(|_| spawn(&["--series", series, "--wait", "0", "--holder", &label], &["exit=0"])).collect();
+    for child in refused {
+        Run::from(child.wait_with_output().unwrap()).error("locked");
+    }
+    std::fs::write(&release, "").unwrap();
+    Run::from(holder.wait_with_output().unwrap()).ok();
+    let text = std::fs::read_to_string(w.path(".xllock/lead.xlsx.jsonl")).unwrap();
+    // `ledger` parses every line; a torn or interleaved one would fail.
+    let ledger = w.ledger("lead.xlsx");
+    assert_eq!((text.lines().count(), ledger.len()), (9, 9));
+    assert_eq!(ledger.iter().filter(|e| e["code"] == "locked" && e["holder"].as_str() == Some(&label)).count(), 8);
 }
 
 fn can_open_exclusively(path: &Path) -> bool {
@@ -388,12 +443,16 @@ fn a_base_other_than_the_expected_one_is_refused() {
         (Some("Lead_261201_0900.xlsx"), Some("Lead_261202_0900.xlsx"))
     );
     assert!(!Path::new(&ran).exists());
+    refusal(&w.ledger("lead.xlsx"), "base_moved");
     // A path works as well as a file name, in any case.
     let r = run(
         &["--series", &w.arg("Lead_261201_0900.xlsx"), "--expect-base", &w.arg("LEAD_261202_0900.XLSX")],
         &["copy-base=+a"],
     );
     r.ok();
+    // A ledger holding only a refusal has no runs to compare the newest
+    // with, so it is not called unrecorded.
+    assert_eq!(r.json["warnings"], serde_json::json!([]));
 }
 
 #[test]
@@ -413,6 +472,7 @@ fn a_member_open_elsewhere_is_refused_and_named() {
     let error = r.error("open_elsewhere");
     assert_eq!(error["details"]["open"], serde_json::json!([{"file": "Lead_261201_0900.xlsx", "owner": "Test User"}]));
     assert!(!Path::new(&ran).exists());
+    assert_eq!(refusal(&w.ledger("lead.xlsx"), "open_elsewhere")["open"], 1);
     let s = status(&w.arg("Lead_261202_0900.xlsx"));
     assert_eq!(s["openElsewhere"], serde_json::json!([{"file": "Lead_261201_0900.xlsx", "owner": "Test User"}]));
 
@@ -435,6 +495,7 @@ fn a_newest_copy_of_an_older_version_is_ambiguous_until_a_base_is_chosen() {
         &serde_json::json!({"newest": "Lead_261202_0900.xlsx", "duplicates": ["Lead_261201_0900.xlsx"]})
     );
     assert_eq!(status(&series)["ambiguousLatest"], *details);
+    refusal(&w.ledger("lead.xlsx"), "ambiguous_latest");
 
     // The caller asked which is current and chose the older one.
     let r = run(&["--series", &series, "--base", "Lead_261201_0900.xlsx"], &["copy-base=+a"]);

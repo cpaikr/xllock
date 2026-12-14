@@ -12,9 +12,16 @@ It never parses, modifies, or deletes a workbook. The command it runs does
 the editing, with Excel or a file library; xllock moves the finished file
 into place under the next version's name.
 
+A version saved without `xllock run` is still noticed. `xllock audit` lists,
+for every series under a folder that xllock has written to, the versions
+saved outside it, by name only. `xllock hook` is the same check built for a
+hook that runs after every shell command in an agent session: it prints
+nothing when all is well and reports each new stray version once, on
+stderr with exit status 2, so the session that saved it can redo the write.
+
 Status: `xllock run` and `xllock status` are implemented for Windows x64
-(milestone M1), and `xllock upgrade` replaces an installation with a newer
-release. The agent skill is in [skills/xllock](skills/xllock), and the
+(milestone M1), `xllock audit` and `xllock hook` are new in 0.1.2, and
+`xllock upgrade` replaces an installation with a newer release. The agent skill is in [skills/xllock](skills/xllock), and the
 first release is v0.1.1 ([Install](#install)).
 `xllock --help` is the command reference. [PLAN.md](PLAN.md) owns the decisions,
 milestones, and next action. [ARCHITECTURE.md](ARCHITECTURE.md) describes
@@ -103,7 +110,7 @@ receipt. Both print one JSON document. If a step fails, the installation is
 unchanged or restored, or `error.hint` names the move that remains.
 
 `upgrade` is the only command that contacts the network (`github.com` and
-GitHub's release asset host); `run` and `status` never check for releases,
+GitHub's release asset host); no other command checks for releases,
 so there is no setting to turn checks off. One upgrade runs per installation
 at a time, holding `.xllock-upgrade.lock` beside the executable. The
 replaced executable stays as `.xllock-old-<pid>.exe` until a later upgrade

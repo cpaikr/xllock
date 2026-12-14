@@ -150,6 +150,53 @@ Settled with the owner on 2026-12-14.
   inspection in between, and the redirection refusal in a real packaged-app
   shell.
 
+Settled with the owner on 2026-12-15.
+
+- **Detecting writes that bypass xllock is native to xllock**, with no
+  per-project configuration: a series is managed when its folder has a
+  ledger. `xllock audit` lists, inside the JSON contract, the members of
+  each managed series that sort after the ledger's last published output
+  and that it did not publish, by name only. `xllock hook` is the same
+  check for a harness's post-command hook (a plugin in another repository
+  runs it after every shell command in every session), deliberately outside
+  the JSON contract: silent with exit 0 when clean or on any failure, one
+  stderr paragraph with exit 2 for a new stray, each reported once.
+- **The hook's cost is the main constraint**: under 50 ms in-process with a
+  warm cache on a root with 8 managed series of up to 150 members, no full
+  tree walk per call, fail open. Its per-root cache lives under the system
+  temp folder, because it must also cache roots with no series; this is
+  the one write outside `.xllock/` besides `upgrade`.
+- **The ledger records refusals and timings**: a line per `locked`,
+  `base_moved`, `open_elsewhere`, and `ambiguous_latest` refusal, and
+  `waitedMs`, `childMs`, and `overheadMs` on every run, so contention and
+  overhead can be measured from the ledgers.
+
+Chosen while building 0.1.2 where the design was silent:
+
+- **`status` leaves refusals out of its ledger tail**, so every entry keeps
+  its shape; refusals are for measuring from the ledger file.
+- **A refusal line** has `finishedAt`, `holder`, `pid`, `outcome`, `code`,
+  `waitedMs`, and `overheadMs`, plus `heldBy` (label, pid, run id, or null)
+  for `locked` and `open` (a count) for `open_elsewhere`. Invalid
+  invocations, `no_series`, and `io_error` are not recorded.
+- **The walk also skips `AppData`.** From the user profile, the walk spent
+  its 2 seconds in `AppData` and found 1 of the 9 managed folders; skipping
+  it, 8 or 9. No series is managed there.
+- **Folder discovery after an incomplete walk is silent**: a folder a later
+  walk finds may only have been out of reach (past a limit, or unreadable
+  then), so its existing strays are remembered, not reported. After a
+  complete walk a new folder is new to xllock and its strays are reported.
+  A folder found before stays while its `.xllock/` exists, so what it
+  remembers is not lost when a walk misses it. The walk starts from the
+  canonical root, and the cache is saved right after a walk. (The last
+  three came from an independent review that reproduced a re-report after
+  an unreadable folder and after another spelling of the root.)
+- **The hook message also says not to delete the file**, and names files by
+  full path, at most 10. An unknown `hook` argument is one stderr line with
+  exit 0. The hook gives up silently after 3 seconds.
+- **Redoing a stray write uses `--base`**: the stray is the newest version,
+  so a plain `run` would apply the edit twice.
+
 The design these decisions lead to is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Milestones
@@ -282,17 +329,22 @@ exists. Choices made where the design was silent or ambiguous:
 
 Observed while trying it by hand: a child that saves the base unchanged
 publishes a byte-identical copy, and the next run then refuses with
-`ambiguous_latest`. Whether an Excel save of an unchanged workbook also
-gives identical bytes is *unverified* (no Excel save was observed); if it
-does not, this matters only for copy-only children. See the open decision
-below.
+`ambiguous_latest`. An Excel save of an unchanged workbook was later
+observed never to be byte-identical (see M2), so this matters only for
+copy-only children. See the open decision below.
 
 ### M2 - consumer side (in progress)
 
 Written on 2026-12-14: [skills/xllock](skills/xllock/SKILL.md), with
 `references/usage.md` and `references/installation.md`, from the `error.code`
-table, the run sequence, and the caller obligations below. Not yet tried by
-an agent on a real series.
+table, the run sequence, and the caller obligations below.
+
+Observed in real use on 2026-12-14, verified by the owner's sessions
+(counts only): xllock 0.1.1 was used by six sessions across eight series.
+Of 18 versions saved after adoption, 17 went through xllock and one
+bypassed it, which is what `audit` and `hook` now detect. Three runs ended
+`child_failed` and were retried successfully. An Excel save of an unchanged
+workbook was never byte-identical (four tries).
 
 Next action: change the `excel` skill's hidden-Excel helper to save to
 `XLLOCK_OUTPUT` and hold its Excel in a kill-on-close job.
@@ -367,6 +419,73 @@ run itself is the evidence and no job needs `statuses: write`.
   the next release, as do proxy use, recovery after a kill mid-replacement,
   and the redirected-storage refusal in a packaged-app shell.
 
+### M4 - detection and measurement (0.1.2, in progress)
+
+Built on 2026-12-15 on branch `audit-hook`: `audit`, `hook`, refusal and
+timing lines in the ledger, and cheaper `run` checks; the design is in
+[ARCHITECTURE.md](ARCHITECTURE.md). Not yet released, and the harness
+plugin that runs `hook` is built in another repository.
+
+Next action: release 0.1.2, then have the plugin run `xllock hook` and
+watch what it reports.
+
+Measured on this machine (Windows 11, Core Ultra 5 125H, release build,
+temporary step timers removed afterwards; medians; timings vary by about a
+third between rounds, so before and after were run interleaved).
+
+- **`run` overhead** (xllock's time less the child and the lock wait) on
+  placeholder series of random bytes under `.tmp/`, with a child that
+  copies the base, before and after, two rounds each:
+
+  | Series | Before (ms) | After (ms) | Largest steps after |
+  | --- | --- | --- | --- |
+  | 150 members of 300 KB, all one size | 164, 115 | 66, 58 | duplicate check 21, staged hash 19-21, probe 8-12 |
+  | 150 members of about 300 KB | 60, 64 | 39, 41 | probe 14-16, staged hash 10-12 |
+  | 24 of 6 MB and a newest of 11 MB | 78, 84 | 76, 89 | staged hash 30, base hash 17 before and after |
+
+  The duplicate check sized each member with its own open (13-16 ms for
+  150) and hashed every same-size member in full (72-102 ms for 149). It
+  now takes sizes from the probe's handles and hashes only members whose
+  first 64 KiB match: 0.07 ms and 21 ms. The ledger's `overheadMs` for the
+  same runs was 57, 42, and 85. SHA-256 runs at about 460 MB/s here, and
+  the first open of a freshly written file costs 10-30 ms (on-access
+  scanning, *unverified* as the cause), so the hashes are what remain.
+- **Left as they were**: the probe opens every member (skipping older ones
+  would break the guarantee; probing on 8 threads measured no faster);
+  the base is hashed before and after the child and the staged output once
+  (the guarantees need them); the 10 ms poll for descendants is never
+  reached: the wait took 0.1 ms with PowerShell 7 and 5.1 children and
+  0.5-1.7 ms when a grandchild had to be killed.
+- **Startup**: nothing is initialized before dispatch (the Job Object only
+  in `run`, the HTTP client only in `upgrade`); `xllock --version` and a
+  hello-world executable both took about 55 ms from PowerShell, and
+  `--version` 22-25 ms in later rounds.
+- **`hook`** on a bench root under `.tmp/` with 8 managed series of 150
+  members, 300-line ledgers mixing runs and refusals, and 3,192 folders:
+  warm 10.7 ms in-process (9.1-18.6), 31 ms wall over 20 runs against
+  25 ms for `--version`, so process start is about 80% of it. Parsing
+  64 KiB ledger tails had taken 8.6 ms of a 17 ms warm call; ledgers are
+  now read backwards to the last published line. A walk (no cache) took
+  295-390 ms in-process.
+- **A real engagement folder** (read-only: `--version`, `status`, `audit`,
+  `hook`, with the hook cache in a throwaway folder): 19,318 files, 3,842
+  folders, 9 managed series in 9 folders, each with a published output,
+  none unrecorded. `audit` 133-221 ms wall; `status` on a series of about
+  143 members 30-41 ms (0.1.1: 38-51 ms); `hook` warm 8.3-10.4 ms
+  in-process and 22-34 ms wall against 22-25 ms for `--version`; `hook`
+  walk 108-156 ms in-process. Rooted at the user profile, the walk stops at
+  its 2 seconds (about 129,000 folders outside `AppData`) and found 8 or 9
+  of the 9 folders; warm calls there took about 7 ms.
+
+**Unverified**: how a harness treats exit status 2 and the stderr
+paragraph (the plugin's to check); whether a packaged agent app redirects
+`%TEMP%`, which would make "once per machine" once per app; whether a harness
+writing a large hook payload to an unread stdin is affected when xllock
+exits without reading it; the 3-second deadline against a stalled network
+folder (a thread blocked in the kernel may delay exit); single-write
+ledger appends not interleaving on a network share; whether on-access
+scanning is what makes the first open of a new file slow.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file
@@ -387,9 +506,11 @@ run itself is the evidence and no job needs `statuses: write`.
 - **`xltop`.** Its plan wanted an ownership record written by the Excel
   helper. The holder record and ledger here may serve it; decide when xltop
   is built.
-- **Identical output.** Whether `run` should refuse to publish an output
-  byte-identical to its base (or publish it and have the ledger settle the
-  following `ambiguous_latest`). Decide when a real child does this.
+- **Identical output, for copy-only children.** Whether `run` should refuse
+  to publish an output byte-identical to its base (or publish it and have
+  the ledger settle the following `ambiguous_latest`). Settled for Excel
+  children: an Excel save is never byte-identical (observed 2026-12-14), so
+  only a child that copies bytes can do this. Decide when one does.
 - **Owner file layout.** Observe a non-ASCII user name in Excel's owner file
   and decode it, or keep reporting ASCII names only.
 - **Third-party notices in the archive.** `xllock.exe` statically links Rust

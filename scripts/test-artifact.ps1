@@ -1,8 +1,8 @@
 # Certify a release directory produced by publish.ps1: install the archive
 # through the release installer, check the receipt it writes and the archive
 # rule on repacked copies of the archive, then run the
-# installed executable against a series of placeholder files and its upgrade
-# refusals. Needs no Excel and no network: every upgrade it runs is refused
+# installed executable against a series of placeholder files (run, audit,
+# hook) and its upgrade refusals. Needs no Excel and no network: every upgrade it runs is refused
 # before any request.
 [CmdletBinding()]
 param(
@@ -222,6 +222,40 @@ try {
         throw "Expected base_moved, got: $($moved | ConvertTo-Json -Depth 6 -Compress)"
     }
 
+    # A version saved outside xllock: audit lists it, and the hook reports
+    # it once after a first call that only remembers. The hook's cache goes
+    # to a TMP folder inside the work folder.
+    $hookTemp = Join-Path $workDirectory 'hook-temp'
+    New-Item -ItemType Directory -Path $hookTemp | Out-Null
+    function Invoke-Hook {
+        $savedTemp = $env:TMP, $env:TEMP
+        $env:TMP = $hookTemp; $env:TEMP = $hookTemp
+        try {
+            $errFile = Join-Path $workDirectory 'hook.err'
+            $process = Start-Process -FilePath $executable -ArgumentList 'hook' -WorkingDirectory $seriesDirectory `
+                -NoNewWindow -Wait -PassThru -RedirectStandardError $errFile `
+                -RedirectStandardOutput (Join-Path $workDirectory 'hook.out')
+            return @{ Exit = $process.ExitCode; Stderr = [System.IO.File]::ReadAllText($errFile) }
+        }
+        finally {
+            $env:TMP, $env:TEMP = $savedTemp
+        }
+    }
+    $first = Invoke-Hook
+    if ($first.Exit -ne 0 -or $first.Stderr) { throw "The first hook was not silent: $($first.Exit) $($first.Stderr)" }
+    [System.IO.File]::WriteAllText((Join-Path $seriesDirectory 'Lead_991231_0000.xlsx'), 'saved outside')
+    $audit = Invoke-XlLock $executable 0 @('audit', '--root', $seriesDirectory)
+    if (@($audit.result.series).Count -ne 1 -or
+        (@($audit.result.series[0].unrecorded) -join '|') -cne 'Lead_991231_0000.xlsx') {
+        throw "Unexpected audit document: $($audit | ConvertTo-Json -Depth 6 -Compress)"
+    }
+    $report = Invoke-Hook
+    if ($report.Exit -ne 2 -or -not $report.Stderr.Contains('Lead_991231_0000.xlsx was saved outside xllock')) {
+        throw "The hook did not report the version: $($report.Exit) $($report.Stderr)"
+    }
+    $again = Invoke-Hook
+    if ($again.Exit -ne 0 -or $again.Stderr) { throw "The hook reported a version twice: $($again.Stderr)" }
+
     # `xllock upgrade` refuses an executable without a matching receipt
     # before it makes any request. A copy of the installed executable stands
     # in, so the installation itself is never at risk. A pre-release refuses
@@ -248,7 +282,7 @@ try {
         throw "A refused upgrade changed its directory: $($leftovers -join ', ')"
     }
 
-    Write-Host "Artifact '$archiveName' passed installation, receipt, run, and upgrade-refusal checks."
+    Write-Host "Artifact '$archiveName' passed installation, receipt, run, audit, hook, and upgrade-refusal checks."
 }
 finally {
     Remove-Item -LiteralPath $workDirectory -Recurse -Force

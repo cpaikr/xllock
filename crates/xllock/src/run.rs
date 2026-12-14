@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::digest::Digest;
 use crate::error::{ChildFailure, Error, NoSeriesReason, PublishBlock};
-use crate::ledger::{self, Entry, Outcome};
+use crate::ledger::{self, Entry, HeldBy, Line, Outcome, Refusal, Refused, RefusedOutcome, millis};
 use crate::lock::{HolderFile, HolderRecord, SeriesLock};
 use crate::series::SeriesRef;
 use crate::stamp::Stamp;
@@ -23,6 +23,8 @@ pub struct Request {
     pub base: Option<String>,
     pub wait: Duration,
     pub holder: Option<String>,
+    /// When xllock started; the ledger's `overheadMs` counts from it.
+    pub started: Instant,
 }
 
 /// A run whose checks passed: the lock is held, the holder record is
@@ -35,6 +37,7 @@ pub struct Prepared {
     base_digest: Digest,
     /// The output's stamp.
     next: Stamp,
+    started: Instant,
     waited: Duration,
     notices: Vec<Notice>,
     // Dropped in this order: the record goes before the lock is released.
@@ -58,6 +61,8 @@ pub struct Finished {
 pub struct ChildEnd {
     /// Its exit code, or why it could not be started.
     pub exit: Result<i32, std::io::Error>,
+    /// From starting the child to its exit, or to the failure to start it.
+    pub child: Duration,
     /// Processes it started that were still running when the caller
     /// stopped waiting for them. Any blocks publishing.
     pub still_running: Vec<u32>,
@@ -79,9 +84,26 @@ fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// Appends a refusal to the ledger. A ledger that cannot be written does not
+/// change the refusal, so the failure is dropped; the refusal is what the
+/// caller acts on.
+fn record_refusal(series: &SeriesRef, request: &Request, waited: Duration, refused: Refused) {
+    let line = Line::Refused(Refusal {
+        finished_at: jiff::Timestamp::now(),
+        holder: request.holder.clone(),
+        pid: std::process::id(),
+        outcome: RefusedOutcome::Refused,
+        refused,
+        waited_ms: millis(waited),
+        overhead_ms: millis(request.started.elapsed().saturating_sub(waited)),
+    });
+    let _ = ledger::append(&series.ledger_path(), &line);
+}
+
 /// Steps 1-5 of `run`: lock, resolve, check the caller's expectation, refuse
 /// while a member is open elsewhere, refuse an ambiguous latest. The local
-/// time once the lock is held names the output and the run.
+/// time once the lock is held names the output and the run. Each refusal is
+/// appended to the ledger; a `locked` one without the lock.
 pub fn begin(request: Request) -> Result<Prepared, Error> {
     let series =
         SeriesRef::from_path(&request.series).map_err(|reason| Error::not_a_series(&request.series, reason))?;
@@ -92,17 +114,19 @@ pub fn begin(request: Request) -> Result<Prepared, Error> {
         return Err(Error::InvalidBase { base: chosen.to_owned() });
     }
 
-    let started = Instant::now();
+    let wait_started = Instant::now();
     let lock_path = series.lock_path();
-    let lock =
-        SeriesLock::acquire(&lock_path, request.wait).map_err(Error::io("lock", &lock_path))?.ok_or_else(|| {
-            Error::Locked { waited: started.elapsed(), holder: HolderRecord::read(&series.holder_path()).map(Box::new) }
-        })?;
-    let waited = started.elapsed();
+    let Some(lock) = SeriesLock::acquire(&lock_path, request.wait).map_err(Error::io("lock", &lock_path))? else {
+        let waited = wait_started.elapsed();
+        let holder = HolderRecord::read(&series.holder_path());
+        record_refusal(&series, &request, waited, Refused::Locked { held_by: holder.as_ref().map(HeldBy::from) });
+        return Err(Error::Locked { waited, holder: holder.map(Box::new) });
+    };
+    let waited = wait_started.elapsed();
     let now = jiff::Zoned::now();
 
     let members = series.members().map_err(Error::io("list", series.dir()))?;
-    let Some((newest, older)) = members.split_last() else {
+    let Some(newest) = members.last() else {
         return Err(Error::NoSeries { path: request.series, reason: NoSeriesReason::NoMembers });
     };
     let base = match chosen {
@@ -122,7 +146,7 @@ pub fn begin(request: Request) -> Result<Prepared, Error> {
     let run_id = format!("{}-{:03}-{}", now.strftime("%Y%m%d-%H%M%S"), now.millisecond(), std::process::id());
     let staged = series.staging_dir().join(&run_id).join(&output);
     let record = HolderRecord {
-        label: request.holder,
+        label: request.holder.clone(),
         pid: std::process::id(),
         run_id,
         started_at: now.timestamp(),
@@ -136,19 +160,22 @@ pub fn begin(request: Request) -> Result<Prepared, Error> {
     if let Some(expected) = request.expect_base.as_deref().map(file_name)
         && !same_name(expected, &base.file)
     {
+        record_refusal(&series, &request, waited, Refused::BaseMoved);
         return Err(Error::BaseMoved { expected: expected.to_owned(), base: base.file.clone() });
     }
 
-    let open = open_members(series.dir(), &members)?;
-    if !open.is_empty() {
-        return Err(Error::OpenElsewhere { open });
+    let probed = open_members(series.dir(), &members)?;
+    if !probed.open.is_empty() {
+        record_refusal(&series, &request, waited, Refused::OpenElsewhere { open: probed.open.len() });
+        return Err(Error::OpenElsewhere { open: probed.open });
     }
 
     let newest_path = series.dir().join(&newest.file);
     let newest_digest = Digest::of_file(&newest_path).map_err(Error::io("hash", &newest_path))?;
     if chosen.is_none() {
-        let duplicates = duplicates_of(series.dir(), newest, newest_digest, older)?;
+        let duplicates = duplicates_of(series.dir(), &members, &probed.sizes, newest_digest)?;
         if !duplicates.is_empty() {
+            record_refusal(&series, &request, waited, Refused::AmbiguousLatest);
             return Err(Error::AmbiguousLatest { newest: newest.file.clone(), duplicates });
         }
     }
@@ -160,13 +187,14 @@ pub fn begin(request: Request) -> Result<Prepared, Error> {
     };
 
     let ledger_path = series.ledger_path();
-    let entries = ledger::read(&ledger_path).map_err(Error::io("read", &ledger_path))?;
-    let notices = unrecorded_newest(&entries, &newest.file, newest_digest).into_iter().collect();
+    let lines = ledger::read(&ledger_path).map_err(Error::io("read", &ledger_path))?;
+    let notices = unrecorded_newest(&lines, &newest.file, newest_digest).into_iter().collect();
 
     let run_dir = record.staged.parent().expect("the staged output is inside its run folder");
     std::fs::create_dir_all(run_dir).map_err(Error::io("create", run_dir))?;
 
-    Ok(Prepared { series, record, base_digest, next, waited, notices, holder_file, lock })
+    let started = request.started;
+    Ok(Prepared { series, record, base_digest, next, started, waited, notices, holder_file, lock })
 }
 
 impl Prepared {
@@ -197,7 +225,7 @@ impl Prepared {
     /// append to the ledger and release the lock. A staged output that is
     /// not published stays where it is.
     pub fn finish(self, child: ChildEnd) -> Result<Finished, Error> {
-        let ChildEnd { exit: child, still_running } = child;
+        let ChildEnd { exit: child, child: child_time, still_running } = child;
         let staged = self.record.staged.clone();
         let base = self.base_path();
         let output = self.output_path();
@@ -251,7 +279,6 @@ impl Prepared {
                 },
             },
         };
-
         let outcome = match &result {
             Ok(Publication::Published { .. }) => Outcome::Published,
             Ok(Publication::NoOutput) => Outcome::NoOutput,
@@ -263,7 +290,7 @@ impl Prepared {
             // Only an empty run folder goes; anything the child left stays.
             let _ = std::fs::remove_dir(staged.parent().expect("inside its run folder"));
         }
-        let entry = Entry {
+        let entry = Line::Run(Entry {
             finished_at: jiff::Timestamp::now(),
             run_id: self.record.run_id.clone(),
             holder: self.record.label.clone(),
@@ -274,7 +301,10 @@ impl Prepared {
             outcome,
             output_sha256,
             child_exit_code: exit_code,
-        };
+            waited_ms: Some(millis(self.waited)),
+            child_ms: Some(millis(child_time)),
+            overhead_ms: Some(millis(self.started.elapsed().saturating_sub(self.waited + child_time))),
+        });
         let ledger_path = self.series.ledger_path();
         let recorded = ledger::append(&ledger_path, &entry);
 

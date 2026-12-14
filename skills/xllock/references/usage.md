@@ -36,7 +36,7 @@ xllock run --series <path> [--expect-base <file>] [--wait <seconds>]
 - `--holder`: shown to others while you hold the lock, and kept in the
   ledger.
 - `--base`: only to settle `ambiguous_latest` with the version the person
-  named.
+  named, or to redo a write that was saved outside xllock (see below).
 - Everything after `--` is the command, passed unchanged.
 
 In order, xllock locks, resolves base and output, checks `--expect-base`,
@@ -62,6 +62,32 @@ A success can carry `warnings[]`; pass them on.
   recorded.
 - `staged_not_listed` (`status` only): the lock is held but its holder
   cannot be read, so leftovers are not listed.
+
+## Versions saved outside xllock
+
+A series is managed once its folder has a ledger, `.xllock/<series>.jsonl`,
+which `xllock run` writes. A version that sorts after the ledger's last
+published output and that the ledger did not publish was saved outside
+xllock. Names only; no workbook is opened.
+
+- `xllock audit [--root <dir>]` lists every managed series under the folder
+  (default: the current one) with `lastPublished` and `unrecorded`.
+- `xllock hook` is for a hook run after every shell command. Not JSON: it
+  prints nothing and exits 0 when all is well or anything fails, and
+  reports each new stray version once, on stderr with exit status 2. The
+  first call in a folder remembers what is already there without
+  reporting it.
+
+When the hook names a file this session saved: compare it with the version
+it was built from, then redo the write with `xllock run --base <the version
+you read>` or leave it to the user, and tell the user either way. Without
+`--base` the stray would be the base and the edit would be applied twice.
+Never delete or rename the stray file; it is a version the person may
+need. When this session did not save it, ignore the message.
+
+The ledger also records refused runs (`outcome: "refused"` with the
+`code`), and every run's `waitedMs`, `childMs`, and `overheadMs`, for
+measuring contention afterwards. `status` lists runs only.
 
 ## Writing the command
 

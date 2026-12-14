@@ -73,3 +73,14 @@ Exit 0 is success, 1 a failure with `error.code`, 2 an invalid invocation.
 After `child_failed`, `base_modified`, or `publish_failed` the staged file
 stays at `details.staged`. xllock never deletes a workbook; do not delete
 it either. Warnings on success are in [usage](references/usage.md).
+
+## When told a version was saved outside xllock
+
+A post-command hook may run `xllock hook`, which names a version saved
+without `xllock run`, once. If this session saved it: compare it with the
+version it was built from (for example with `xldif`), then either redo the
+same write with `xllock run --base <the version you read>`, so the edit is
+applied once to that version and recorded, or leave it to the user; tell
+the user either way. Never delete or rename the stray file. If this session
+did not save it, ignore the message. `xllock audit` lists every such
+version under a folder.

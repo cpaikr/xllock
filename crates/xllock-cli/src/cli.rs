@@ -13,11 +13,15 @@ Typical flow:
   1. xllock status --series Lead_261210_1600.xlsx
   2. xllock run --series Lead_261210_1600.xlsx --expect-base Lead_261210_1600.xlsx -- <command> [args...]
 
+Saved outside xllock: xllock audit lists them; xllock hook is the check for
+a hook run after every shell command.
+
 Update: xllock upgrade --check, then xllock upgrade.
 
 Output:
-  Commands print one JSON object to stdout: {ok, command, result, warnings,
-  error, metadata}. Exit status 0 = ok, 1 = failure, 2 = invalid invocation.
+  Commands except hook print one JSON object to stdout: {ok, command, result,
+  warnings, error, metadata}. Exit status 0 = ok, 1 = failure, 2 = invalid
+  invocation.
   error.code is stable: locked, base_moved, open_elsewhere, ambiguous_latest,
   no_series, child_failed, base_modified, publish_failed, invalid_invocation,
   io_error, internal_error, and for upgrade the codes in xllock upgrade --help.
@@ -41,6 +45,29 @@ the base is unchanged, and it saved XLLOCK_OUTPUT, xllock moves the file into
 the series under the next version's name, never over an existing file.
 Otherwise nothing is published and a saved file stays in staging. The
 command and everything it starts are killed if xllock is killed.";
+
+const AUDIT_AFTER: &str = "\
+Walks the folder (default: the current one) for managed series: those whose
+folder has a ledger, .xllock/<series>.jsonl. For each it lists the versions
+that sort after the ledger's last published output and that the ledger did
+not publish: versions saved outside xllock. Names only; no workbook is opened.
+A series whose ledger published nothing has none. The walk skips dot-folders
+(but reads .xllock), node_modules, target, and AppData, follows no links, and stops 12
+folders deep; a warning walk_incomplete says when it left folders out.";
+
+const HOOK_AFTER: &str = "\
+For a hook that runs after every shell command, in any agent harness. Not
+JSON. Checks the managed series under the current folder for versions saved
+outside xllock (as xllock audit does) and reports each one once.
+
+  Nothing new, or anything goes wrong: prints nothing, exit status 0.
+  A version saved outside xllock that no earlier hook in this folder reported:
+  one paragraph on stderr, exit status 2.
+
+stdin is never read. The first hook in a folder remembers what is already
+there without reporting it. A cache per folder, %TEMP%\\xllock\\hook-<hash>.json,
+lists the series folders; it is rebuilt by a walk (at most 2 seconds, 12
+folders deep) when older than 10 minutes, or XLLOCK_HOOK_TTL_SECONDS.";
 
 const UPGRADE_AFTER: &str = "\
 Manages only an installation made by the release installer, which writes
@@ -86,6 +113,14 @@ pub enum Command {
     Run(RunArgs),
     /// Report the series: versions, holder, open files, leftovers, ledger.
     Status(StatusArgs),
+    /// List the managed series under a folder and versions saved outside
+    /// xllock.
+    #[command(after_help = AUDIT_AFTER)]
+    Audit(AuditArgs),
+    /// For a post-command hook: report new versions saved outside xllock
+    /// under the current folder, on stderr. Not JSON.
+    #[command(after_help = HOOK_AFTER)]
+    Hook,
     /// Replace this installation with the latest release, or check for one.
     #[command(after_help = UPGRADE_AFTER)]
     Upgrade(UpgradeArgs),
@@ -96,6 +131,8 @@ impl Command {
         match self {
             Self::Run(_) => "run",
             Self::Status(_) => "status",
+            Self::Audit(_) => "audit",
+            Self::Hook => "hook",
             Self::Upgrade(_) => "upgrade",
         }
     }
@@ -121,7 +158,7 @@ pub struct RunArgs {
     pub holder: Option<String>,
 
     /// Use this version as the base instead of the newest, to settle
-    /// `ambiguous_latest`.
+    /// `ambiguous_latest` or to redo a write saved outside xllock.
     #[arg(long, value_name = "FILE")]
     pub base: Option<String>,
 
@@ -135,6 +172,13 @@ pub struct StatusArgs {
     /// Path of any version of the series.
     #[arg(long, value_name = "PATH")]
     pub series: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct AuditArgs {
+    /// The folder to walk; the current one when omitted.
+    #[arg(long, value_name = "DIR")]
+    pub root: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
