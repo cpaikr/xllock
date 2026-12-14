@@ -186,4 +186,13 @@ against the archive and `SHA256SUMS`. A check from a process descended from
 a packaged (MSIX) desktop app is not independent evidence, since such a
 process can see redirected files other programs cannot.
 
-No release has been recorded yet.
+- **v0.1.1, 2026-12-14, Windows 11 (10.0.26300) x64.** The published assets
+  were downloaded with `gh release download`; both `SHA256SUMS` lines
+  matched. The released `install.ps1` ran under Windows PowerShell 5.1 with
+  `-BinDirectory` set to a scratch folder inside the repository, from a
+  shell descended from a packaged desktop app, and wrote `xllock.exe` and
+  `.xllock-receipt.json`. The installed executable reported `xllock 0.1.1`,
+  and `xllock upgrade --check` accepted the receipt, read the real release
+  over TLS, and reported v0.1.1 as current with a complete distribution.
+  Limitations: `verify-windows-install.ps1` was not run, the folder was not
+  on `PATH`, and no upgrade between two published versions exists to try.

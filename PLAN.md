@@ -309,7 +309,7 @@ Next action: change the `excel` skill's hidden-Excel helper to save to
 - Try it on one engagement, then add two lines to that engagement's
   instructions naming its shared workbooks.
 
-### M3 - release (written, no release cut)
+### M3 - release (v0.1.1 published 2026-12-14)
 
 Rewritten on 2026-12-14 from the tag-push flow to `darty`'s: **Release** is
 dispatched by hand, with no tag for a build-only candidate run or with an
@@ -351,13 +351,21 @@ run itself is the evidence and no job needs `statuses: write`.
   executable, built with `system-proxy` on a machine with no system proxy
   enabled, reached `github.com` over TLS and reported
   `upgrade_release_invalid` for the missing manifest.
+- **Run on GitHub on 2026-12-14:** a candidate run on `main` built,
+  certified and uploaded the bundle without creating a tag or release. The
+  first tagged run for `v0.1.0` failed at the CI-evidence query: the Actions
+  API returned no runs for `head_sha` with `status=success`, so that filter
+  was dropped. The second built and certified, then failed in the publisher
+  before any draft: its `gh` command array collapsed to a string, a path the
+  fake-`gh` suite never took. The fix could not reach the tagged commit, so
+  `v0.1.0` stays a tag with no release and the version moved to 0.1.1. The
+  `v0.1.1` run passed every job and published the release; its record is in
+  [docs/release.md](docs/release.md#windows-validation-records).
 - **Unverified:** `actionlint` was not available, so the workflows were not
-  linted. Nothing has run on GitHub: no candidate run (possible only once
-  this `release.yml` is on `main`), so the CI-evidence query, the reusable
-  CI call with `source_sha`, the artifact hand-off, the bundle built on
-  `windows-2025`, and `gh release` against a real draft are all untried.
-- **Next action:** after this lands on `main`, dispatch a candidate run and
-  review its `xllock-release` artifact.
+  linted. The publisher's resume and published-release paths have run only
+  against the fake `gh`. An upgrade between two published versions waits for
+  the next release, as do proxy use, recovery after a kill mid-replacement,
+  and the redirected-storage refusal in a packaged-app shell.
 
 ## Open decisions
 
