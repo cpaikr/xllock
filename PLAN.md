@@ -419,12 +419,20 @@ run itself is the evidence and no job needs `statuses: write`.
   the next release, as do proxy use, recovery after a kill mid-replacement,
   and the redirected-storage refusal in a packaged-app shell.
 
-### M4 - detection and measurement (0.1.2, in progress)
+### M4 - detection and measurement (v0.1.2 published 2026-12-15)
 
-Built on 2026-12-15 on branch `audit-hook`: `audit`, `hook`, refusal and
-timing lines in the ledger, and cheaper `run` checks; the design is in
-[ARCHITECTURE.md](ARCHITECTURE.md). Not yet released, and the harness
-plugin that runs `hook` is built in another repository.
+`audit`, `hook`, refusal and timing lines in the ledger, and cheaper `run`
+checks; the design is in [ARCHITECTURE.md](ARCHITECTURE.md). Released as
+v0.1.2, and the upgrade from v0.1.1 is recorded in
+[docs/release.md](docs/release.md#windows-validation-records). The harness
+plugin that runs `hook` after each shell call is `xllock-audit` in
+`agent-scripts`, installed in Claude Code on the owner's machine on
+2026-12-15. It calls `xllock hook` directly, so it needs 0.1.2 on `PATH`.
+Unverified: a harness has not yet been seen delivering the hook's report;
+sessions load the plugin only when they start.
+
+Next action: read the ledgers of a busy engagement for refusals and
+`overheadMs`, and confirm the hook's report in a live session.
 
 Next action: release 0.1.2, then have the plugin run `xllock hook` and
 watch what it reports.

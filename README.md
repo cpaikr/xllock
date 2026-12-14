@@ -22,7 +22,7 @@ stderr with exit status 2, so the session that saved it can redo the write.
 Status: `xllock run` and `xllock status` are implemented for Windows x64
 (milestone M1), `xllock audit` and `xllock hook` are new in 0.1.2, and
 `xllock upgrade` replaces an installation with a newer release. The agent skill is in [skills/xllock](skills/xllock), and the
-first release is v0.1.1 ([Install](#install)).
+current release is v0.1.2 ([Install](#install)).
 `xllock --help` is the command reference. [PLAN.md](PLAN.md) owns the decisions,
 milestones, and next action. [ARCHITECTURE.md](ARCHITECTURE.md) describes
 the design as built.
