@@ -5,7 +5,7 @@ implemented for 0.1.2 but not yet released or wired into a harness, and
 `upgrade` is implemented but has not yet replaced a real release.** The
 consumer skill
 [`skills/xllock`](skills/xllock/SKILL.md) is written (M2) and the release
-flow published v0.1.1 (M3); [PLAN.md](PLAN.md) owns their
+flow has published v0.1.2 (M3, M4); [PLAN.md](PLAN.md) owns their
 status, decisions, open questions, and the next action. Facts about
 Windows and Excel were observed in the M0 spike (results in PLAN.md) except
 those marked *unverified*.

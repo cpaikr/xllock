@@ -196,3 +196,15 @@ process can see redirected files other programs cannot.
   over TLS, and reported v0.1.1 as current with a complete distribution.
   Limitations: `verify-windows-install.ps1` was not run, the folder was not
   on `PATH`, and no upgrade between two published versions exists to try.
+- **v0.1.2, 2026-12-15, Windows 11 (10.0.26300) x64.** The v0.1.1
+  installation in `%USERPROFILE%\.local\bin` reported v0.1.2 through
+  `xllock upgrade --check`; receipt-managed `xllock upgrade` then replaced
+  `xllock.exe` in place from a shell descended from a packaged desktop app,
+  rewrote `.xllock-receipt.json` for v0.1.2, and a second check reported no
+  update. This is the first upgrade between two published versions. On an
+  invented series the upgraded executable published a run whose ledger line
+  carried `waitedMs`, `childMs` and `overheadMs`; `xllock hook` stayed
+  silent when clean, reported a version saved outside xllock once with exit
+  2, and was silent on the repeat; `xllock audit` listed the same file.
+  Limitations: `verify-windows-install.ps1` was not run, and the hook was
+  called by hand, not by a harness.
