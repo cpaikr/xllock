@@ -3,7 +3,7 @@
 **Status: `run` and `status` are implemented (M1), and `upgrade` is
 implemented but has not yet replaced a real release.** The consumer skill
 [`skills/xllock`](skills/xllock/SKILL.md) is written (M2) and the release
-workflow is written but has not run (M3); [PLAN.md](PLAN.md) owns their
+flow published v0.1.1 (M3); [PLAN.md](PLAN.md) owns their
 status, decisions, open questions, and the next action. Facts about
 Windows and Excel were observed in the M0 spike (results in PLAN.md) except
 those marked *unverified*.

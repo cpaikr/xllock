@@ -15,7 +15,7 @@ into place under the next version's name.
 Status: `xllock run` and `xllock status` are implemented for Windows x64
 (milestone M1), and `xllock upgrade` replaces an installation with a newer
 release. The agent skill is in [skills/xllock](skills/xllock), and the
-release workflow is written but no release has been published yet.
+first release is v0.1.1 ([Install](#install)).
 `xllock --help` is the command reference. [PLAN.md](PLAN.md) owns the decisions,
 milestones, and next action. [ARCHITECTURE.md](ARCHITECTURE.md) describes
 the design as built.
