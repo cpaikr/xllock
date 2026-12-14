@@ -171,6 +171,17 @@ Test-Case 'prerelease tag is refused' {
     Assert-True ($result.Status -eq 1 -and $result.Output -match 'not a stable vX.Y.Z tag') "unexpected: $($result.Output)"
 }
 
+# The fake gh below is a .ps1; a real gh is an executable, which takes the
+# other branch of the command assembly. where.exe stands in for one: it
+# starts, rejects the arguments, and exits non-zero.
+Test-Case 'an executable gh is started with separate arguments' {
+    $bundle = New-Bundle 'executable-gh'
+    $result = Invoke-Publisher @('-Directory', $bundle, '-Sha', $sourceSha, '-Repository', $repository, '-Tag', $tag,
+        '-Gh', (Join-Path $env:SystemRoot 'System32\where.exe'))
+    Assert-True ($result.Status -eq 1) "expected failure, got $($result.Status)"
+    Assert-True ($result.Output -match 'gh api \S+ failed' -and $result.Output -notmatch 'trying to start process') "unexpected: $($result.Output)"
+}
+
 # --- GitHub flow against a fake gh -----------------------------------------
 # Port of darty's test/release/complete-github-release.test.ts.
 

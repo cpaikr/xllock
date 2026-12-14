@@ -196,7 +196,9 @@ function Assert-ReleaseBundle([string] $BundleDirectory, [string] $BundleVersion
 function Complete-GitHubRelease {
     $assets = Assert-ReleaseBundle $Directory $bundleVersion $Sha $SourceRoot
 
-    $ghCommand = if ($Gh -like '*.ps1') { @('pwsh', '-NoProfile', '-File', $Gh) } else { @($Gh) }
+    # Typed: an if expression unrolls a one-element array to a string, and
+    # string + arguments would concatenate into one bogus command name.
+    [string[]] $ghCommand = if ($Gh -like '*.ps1') { 'pwsh', '-NoProfile', '-File', $Gh } else { , $Gh }
     $gh = {
         param([string[]] $Arguments)
         Invoke-Process ($ghCommand + $Arguments)
