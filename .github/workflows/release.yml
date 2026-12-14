@@ -95,8 +95,11 @@ jobs:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
         run: |
           set -euo pipefail
+          # No status filter: the API returned no runs for head_sha with
+          # status=success although a successful run existed. jq checks the
+          # conclusion instead.
           CI_RUN_ID="$(
-            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SOURCE_SHA}&branch=main&status=success&per_page=100" \
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SOURCE_SHA}&branch=main&per_page=100" \
               --jq ".workflow_runs[] | select(.head_sha == \"${SOURCE_SHA}\" and .head_branch == \"main\" and (.event == \"push\" or .event == \"workflow_dispatch\") and .actor.login == \"sjunepark\" and .triggering_actor.login == \"sjunepark\" and .conclusion == \"success\") | .id" |
               head -n 1
           )"
