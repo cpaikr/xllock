@@ -9,14 +9,21 @@ edition = "2024"
 # std `File::try_lock` is stable from 1.89.
 rust-version = "1.89"
 publish = false
+license = "Elastic-2.0"
 
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 jiff = { version = "0.2", features = ["serde"] }
 renamore = "0.3"
+# Blocking client for `xllock upgrade` only; rustls with the platform verifier,
+# as in darty. `system-proxy` reads the Windows system proxy settings, as the
+# installer's Invoke-WebRequest does.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
 win32job = "2.1"
 xllock = { path = "crates/xllock" }
 

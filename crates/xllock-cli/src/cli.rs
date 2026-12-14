@@ -13,15 +13,18 @@ Typical flow:
   1. xllock status --series Lead_261210_1600.xlsx
   2. xllock run --series Lead_261210_1600.xlsx --expect-base Lead_261210_1600.xlsx -- <command> [args...]
 
+Update: xllock upgrade --check, then xllock upgrade.
+
 Output:
   Commands print one JSON object to stdout: {ok, command, result, warnings,
   error, metadata}. Exit status 0 = ok, 1 = failure, 2 = invalid invocation.
   error.code is stable: locked, base_moved, open_elsewhere, ambiguous_latest,
   no_series, child_failed, base_modified, publish_failed, invalid_invocation,
-  io_error, internal_error. --pretty indents JSON. Help and --version are
-  plain text.
+  io_error, internal_error, and for upgrade the codes in xllock upgrade --help.
+  --pretty indents JSON. Help and --version are plain text.
 
-xllock never starts Excel and never parses, modifies, or deletes a workbook.";
+xllock never starts Excel and never parses, modifies, or deletes a workbook.
+Only xllock upgrade uses the network.";
 
 const RUN_AFTER: &str = "\
 In order: take the series lock (waiting up to --wait), pick the newest
@@ -38,6 +41,26 @@ the base is unchanged, and it saved XLLOCK_OUTPUT, xllock moves the file into
 the series under the next version's name, never over an existing file.
 Otherwise nothing is published and a saved file stays in staging. The
 command and everything it starts are killed if xllock is killed.";
+
+const UPGRADE_AFTER: &str = "\
+Manages only an installation made by the release installer, which writes
+.xllock-receipt.json beside xllock.exe; the executable must still match it.
+Reads the latest stable release of cpaikr/xllock on github.com. --check
+fetches its release-manifest.json to report whether it is newer and has a
+win32-x64 archive; it downloads no archive and changes nothing. Otherwise
+xllock downloads the archive, checks it against release-manifest.json and
+SHA256SUMS, checks that it holds one xllock.exe and one LICENSE.md (other
+plain top-level files are ignored; directories, links, and other executables
+are refused) and that the new xllock.exe reports the release version, then
+replaces xllock.exe and its receipt. The replaced executable stays beside it
+as .xllock-old-<pid>.exe until a later upgrade removes it. One upgrade runs
+at a time per installation.
+
+error.code: unmanaged_installation, upgrade_receipt_mismatch (reinstall with
+the release installer), upgrade_locked, upgrade_source_unavailable (retry
+later), upgrade_release_invalid, upgrade_verification_failed, upgrade_failed
+(the installation is unchanged or restored), upgrade_recovery_required (see
+error.hint), upgrade_unsupported.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -63,6 +86,9 @@ pub enum Command {
     Run(RunArgs),
     /// Report the series: versions, holder, open files, leftovers, ledger.
     Status(StatusArgs),
+    /// Replace this installation with the latest release, or check for one.
+    #[command(after_help = UPGRADE_AFTER)]
+    Upgrade(UpgradeArgs),
 }
 
 impl Command {
@@ -70,6 +96,7 @@ impl Command {
         match self {
             Self::Run(_) => "run",
             Self::Status(_) => "status",
+            Self::Upgrade(_) => "upgrade",
         }
     }
 }
@@ -108,4 +135,12 @@ pub struct StatusArgs {
     /// Path of any version of the series.
     #[arg(long, value_name = "PATH")]
     pub series: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct UpgradeArgs {
+    /// Only report whether a newer release exists: fetch its
+    /// release-manifest.json, download no archive, and change nothing.
+    #[arg(long)]
+    pub check: bool,
 }

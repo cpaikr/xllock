@@ -13,7 +13,8 @@ the editing, with Excel or a file library; xllock moves the finished file
 into place under the next version's name.
 
 Status: `xllock run` and `xllock status` are implemented for Windows x64
-(milestone M1). The agent skill is in [skills/xllock](skills/xllock), and the
+(milestone M1), and `xllock upgrade` replaces an installation with a newer
+release. The agent skill is in [skills/xllock](skills/xllock), and the
 release workflow is written but no release has been published yet.
 `xllock --help` is the command reference. [PLAN.md](PLAN.md) owns the decisions,
 milestones, and next action. [ARCHITECTURE.md](ARCHITECTURE.md) describes
@@ -23,30 +24,33 @@ the design as built.
 
 Windows x64 only. Releases are on the
 [GitHub Releases](https://github.com/cpaikr/xllock/releases) page and need no
-login or Excel. In PowerShell, in an empty folder:
+login or Excel. Each holds `xllock-<version>-win32-x64.tar.gz` (`xllock.exe`
+and `LICENSE.md`), `SHA256SUMS`, `install.ps1`, and `release-manifest.json`.
+In PowerShell, in an empty folder:
 
 ```powershell
-$repo = "cpaikr/xllock"
-$api = "https://api.github.com/repos/$repo/releases/latest"
-$tag = (Invoke-RestMethod $api -UseBasicParsing).tag_name
-$version = $tag.TrimStart("v")
-$base = "https://github.com/$repo/releases/download/$tag"
-$archive = "xllock-$version-win-x64.zip"
-$files = $archive, "SHA256SUMS.txt", "install.ps1", "verify-windows-install.ps1"
-foreach ($name in $files) {
+$base = "https://github.com/cpaikr/xllock/releases/latest/download"
+$version = (Invoke-RestMethod "$base/release-manifest.json" -UseBasicParsing).version
+$archive = "xllock-$version-win32-x64.tar.gz"
+foreach ($name in $archive, "SHA256SUMS", "install.ps1") {
   Invoke-WebRequest "$base/$name" -OutFile $name -UseBasicParsing
 }
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 `
-  -Archive ".\$archive" -Checksums ".\SHA256SUMS.txt"
+  -Archive ".\$archive" -Checksums ".\SHA256SUMS"
 ```
 
-The scripts are unsigned, so they are started with `-ExecutionPolicy Bypass`
+The installer is unsigned, so it is started with `-ExecutionPolicy Bypass`
 for that one process; a policy set by Group Policy still applies.
 
-The installer checks the SHA-256 and the archive contents, runs the new
-`xllock.exe --version`, and only then replaces an existing installation. Use
-the archive, `SHA256SUMS.txt`, and installer from the same release. Running
-it again with a newer release is the upgrade.
+The installer accepts only the archive of its own release. It checks the
+SHA-256 and that the archive holds one `xllock.exe` and one `LICENSE.md`,
+and otherwise only plain top-level regular files that are not executables
+(listed with the Windows-provided `tar`). It extracts only `xllock.exe`, runs
+the new
+`xllock.exe --version`, and only then replaces an existing installation. It
+then writes `.xllock-receipt.json` beside the executable; keep it there, as
+`xllock upgrade` manages only an installation with a matching receipt.
+Running the installer again repairs or replaces an installation.
 
 It installs to `%LOCALAPPDATA%\xllock\bin` (choose another folder with
 `-BinDirectory`) and does not change `PATH`. To add the folder to the user
@@ -65,27 +69,62 @@ if ($entries -notcontains $bin) {
 A shell started by a packaged desktop app, including most agent apps, can
 have `%LOCALAPPDATA%` redirected to storage only that app sees. The installer
 refuses such a folder; run it from an independently started PowerShell, or
-pass `-BinDirectory "$env:USERPROFILE\.local\bin"`. To check that the
-executable and `PATH` are visible outside the calling app:
+pass `-BinDirectory "$env:USERPROFILE\.local\bin"`.
+[`scripts/verify-windows-install.ps1`](scripts/verify-windows-install.ps1)
+checks from a process outside the calling app that the executable and
+`PATH` are visible. It is not a release asset; without a checkout, download
+it first:
 
 ```powershell
+$verify = "https://raw.githubusercontent.com/cpaikr/xllock/main/scripts/verify-windows-install.ps1"
+Invoke-WebRequest $verify -OutFile verify-windows-install.ps1 -UseBasicParsing
 powershell -NoProfile -ExecutionPolicy Bypass -File .\verify-windows-install.ps1 `
   -ExpectedVersion $version
 ```
 
 Release binaries are not code-signed.
 
-## Release
-
-Pushing a `v<version>` tag runs `.github/workflows/release.yml`: the CI
-checks, then `scripts/publish.ps1`, which fails unless the tag matches the
-workspace version in `Cargo.toml`, builds `xllock.exe`, packs it alone into
-`xllock-<version>-win-x64.zip` with `SHA256SUMS.txt` and the installers, and
-installs and runs it through `scripts/test-artifact.ps1`. A version with a
-`-` suffix is published as a pre-release. Published tags and assets are not
-replaced; a correction is a new version. To build the same assets locally
-into `target/publish/<version>/`:
+## Upgrade
 
 ```powershell
-pwsh -NoProfile -File .\scripts\publish.ps1 0.1.0
+xllock upgrade --check
+xllock upgrade
 ```
+
+`xllock upgrade --check` fetches the latest release's
+`release-manifest.json` and reports whether a newer stable release exists
+and whether it has a `win32-x64` archive; it downloads no archive and
+changes nothing. `xllock upgrade` downloads that archive, checks it against
+`release-manifest.json` and `SHA256SUMS`, requires it to hold one
+`xllock.exe` and one `LICENSE.md` (other plain top-level files are ignored;
+directories, links, and other executables are refused) and the new
+executable to report the release version, then replaces `xllock.exe` and its
+receipt. Both print one JSON document. If a step fails, the installation is
+unchanged or restored, or `error.hint` names the move that remains.
+
+`upgrade` is the only command that contacts the network (`github.com` and
+GitHub's release asset host); `run` and `status` never check for releases,
+so there is no setting to turn checks off. One upgrade runs per installation
+at a time, holding `.xllock-upgrade.lock` beside the executable. The
+replaced executable stays as `.xllock-old-<pid>.exe` until a later upgrade
+removes it. An upgrade from a shell whose writes are redirected to private
+storage is refused, as the installer refuses it. If an upgrade is killed
+mid-replacement and `xllock.exe` is missing, rename that
+`.xllock-old-<pid>.exe` back to `xllock.exe`, or reinstall.
+
+An executable without a matching receipt, such as one copied by hand, is
+left unchanged: `upgrade` fails with `unmanaged_installation` or
+`upgrade_receipt_mismatch`. Install it once with the procedure above, which
+writes the receipt.
+
+## License
+
+Elastic License 2.0. See [LICENSE.md](LICENSE.md).
+
+## Release
+
+Releases are cut by manually dispatching `.github/workflows/release.yml`
+with an existing `vX.Y.Z` tag whose commit passed CI on `main`; a dispatch
+without a tag is a build-only candidate run. Pushing a tag publishes
+nothing, and published tags and assets are never replaced. The assets, the
+commands, and recovery are in [docs/release.md](docs/release.md).

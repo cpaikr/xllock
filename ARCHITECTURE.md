@@ -1,6 +1,7 @@
 # Architecture
 
-**Status: `run` and `status` are implemented (M1).** The consumer skill
+**Status: `run` and `status` are implemented (M1), and `upgrade` is
+implemented but has not yet replaced a real release.** The consumer skill
 [`skills/xllock`](skills/xllock/SKILL.md) is written (M2) and the release
 workflow is written but has not run (M3); [PLAN.md](PLAN.md) owns their
 status, decisions, open questions, and the next action. Facts about
@@ -39,7 +40,10 @@ skills/xllock ──(xllock …; JSON on stdout)──► crates/xllock-cli ─�
   ([commands.rs](crates/xllock-cli/src/commands.rs)), and owns stdout,
   stderr, and exit statuses ([envelope.rs](crates/xllock-cli/src/envelope.rs)).
   Its second binary, `xllock-test-child`, is the child the process tests run;
-  it is not part of a release.
+  it is not part of a release. [upgrade.rs](crates/xllock-cli/src/upgrade.rs)
+  and [release.rs](crates/xllock-cli/src/release.rs) are `xllock upgrade`,
+  kept out of the rule crate: the only network access, and the only process
+  xllock starts besides the child (the downloaded executable's `--version`).
 
 Excel is outside all of them. xllock never starts Excel, never talks COM,
 and never parses a workbook. It reads a workbook's bytes only to hash them,
@@ -47,6 +51,10 @@ and the one thing it does to a workbook file is move the child's finished
 output from the staging folder into the series folder. The child command
 edits the workbook however it likes (a hidden Excel instance, openpyxl,
 anything).
+
+The network is outside `run` and `status`: neither makes a request or checks
+for releases. Only `xllock upgrade` contacts `github.com`, and it changes
+only xllock's own installation folder, never a workbook or `.xllock/`.
 
 ## Concepts
 
@@ -252,6 +260,86 @@ member held open without read sharing cannot be hashed, so the ambiguity and
 ledger checks are skipped for it. It fails only with `no_series`,
 `invalid_invocation` (a reserved name), or `io_error`.
 
+## `xllock upgrade`
+
+`xllock upgrade --check` fetches `release-manifest.json` to report whether a
+newer stable release exists and whether it has a `win32-x64` archive; it
+downloads no archive and changes nothing. `xllock upgrade` installs that release over a receipt-managed
+installation. The design is darty's `upgrade`, reduced to one Windows
+target, with no cache and no automatic check: `run` and `status` never make
+a request, and no variable such as darty's `DARTY_NO_UPDATE_CHECK` exists,
+because darty's does not disable an explicit upgrade and xllock has no other
+release check.
+
+- **Receipt.** The release installer writes `.xllock-receipt.json` beside
+  `xllock.exe`: schema 1, `manager: "standalone"`, version, target, the
+  executable path, `cpaikr/xllock`, tag, archive name, and the executable's
+  SHA-256. `upgrade` manages only an executable whose running version,
+  target, canonical path, and digest match it exactly; without a receipt it
+  fails with `unmanaged_installation`, otherwise with
+  `upgrade_receipt_mismatch`, before creating any file or making a request.
+- **Release discovery.** The latest-release asset link
+  `github.com/cpaikr/xllock/releases/latest/download/release-manifest.json`,
+  then `releases/download/<tag>/` for `SHA256SUMS` and the archive. HTTPS
+  only, redirects included. A 404 manifest is `upgrade_release_invalid`
+  (no release published); a network failure is `upgrade_source_unavailable`.
+- **Verification.** The manifest must name a stable `v<version>` and exactly
+  one `win32-x64` entry whose archive is `xllock-<version>-win32-x64.tar.gz`;
+  its digest must equal the single `SHA256SUMS` line and the downloaded
+  bytes. The archive must hold one `xllock.exe` and one `LICENSE.md`, both
+  regular files, in at most 16 entries. Any other entry must be a regular
+  file with a plain top-level name (no path separator, drive or stream
+  colon, control character, or trailing dot or space, so no `.` or `..`),
+  must not repeat another name ignoring case, and must not be another
+  `.exe`; it is skipped, never extracted or run. Directories, links, and
+  other entry types are refused. The installer applies the same rule and
+  extracts only `xllock.exe`. The tolerance lets a later release add files,
+  such as third-party notices, without breaking `upgrade` in versions
+  already installed; `complete-github-release.ps1` still requires each
+  release's exact contents. The staged executable must print
+  `xllock <version>` within 10 seconds.
+- **Replacement.** Under an exclusive lock on `.xllock-upgrade.lock` beside
+  the executable (std `File::try_lock`; a second upgrade fails with
+  `upgrade_locked`), after inspecting the receipt again, `upgrade` removes
+  leftovers of earlier upgrades, stages `.xllock-new-<pid>.exe` and
+  `.xllock-receipt-new-<pid>.json` beside the executable, and refuses a
+  staged file whose physical path leaves the installation folder (writes
+  redirected to a packaged app's private storage). It renames the running
+  `xllock.exe` to `.xllock-old-<pid>.exe`, which Windows allows on one
+  volume, moves the new executable into place, then the receipt. The old
+  executable cannot be deleted while it runs and stays until a later
+  upgrade removes it.
+- **Failure and interruption.** A failure before the executable moves leaves
+  the installation unchanged (`upgrade_failed`); a failure after it moves
+  the old executable back, or reports `upgrade_recovery_required` with the
+  move that remains in `error.hint` (`Move-Item -Force` over the new
+  executable when it is already in place). A process killed between the two
+  renames leaves no `xllock.exe`: rename `.xllock-old-<pid>.exe` back or
+  reinstall. Killed between the executable and the receipt, it leaves a
+  receipt mismatch that one reinstall repairs.
+- **Test hooks.** Debug builds, which `cargo test` runs, read
+  `XLLOCK_FIXTURE_RELEASE_ORIGIN` (a plain-HTTP origin in place of
+  `https://github.com`, without a proxy) and
+  `XLLOCK_FIXTURE_RUNNING_VERSION` (the version the executable claims). A
+  release build compiles neither, and `scripts/publish.ps1` refuses an
+  executable that names them.
+
+A successful `upgrade` returns `runningVersion`, `latestVersion`,
+`installedVersion`, `updateAvailable`, `updated`, `distribution`
+(`complete`, or `incomplete_distribution` when the latest release has no
+`win32-x64` archive), `target`, `releaseUrl`, `executable` (as the receipt
+names it), and `nextStep` (a sentence while an update is available and not
+installed, else null). It has no warnings.
+
+The release asset contract, which `scripts/publish.ps1` builds into
+`target/publish/<version>/` and `upgrade` reads:
+`xllock-<version>-win32-x64.tar.gz` (`xllock.exe`, `LICENSE.md`),
+`install.ps1` (`scripts/install/install.ps1` with `@@VERSION@@` filled in),
+`SHA256SUMS` (`<sha256>  <name>` LF lines for the archive and
+`install.ps1`), and `release-manifest.json` (`version`, `tag`,
+`sourceRevision`, `compiler`, and `targets`, one entry of `target`,
+`archive`, `sha256`, `runtimeCertified`).
+
 ## Process contract
 
 Follows the automation-facing contract of `xldif` (version `1`).
@@ -281,6 +369,15 @@ Follows the automation-facing contract of `xldif` (version `1`).
   | `invalid_invocation` | Arguments do not parse, `--base` names no member, or the series name is a reserved device name (exit 2) | `base` or `name` | Fix the invocation |
   | `io_error` | The file system refused something xllock needs | `path` | Report it |
   | `internal_error` | A bug in xllock | none | Report it |
+  | `unmanaged_installation` | `upgrade`: no receipt beside the executable | `executable`, `receipt` | Reinstall with the release installer |
+  | `upgrade_receipt_mismatch` | `upgrade`: the receipt does not match this executable | `executable`, `receipt` | Reinstall with the release installer |
+  | `upgrade_locked` | `upgrade`: another upgrade of this installation is running | `lock` | Wait, then check again |
+  | `upgrade_source_unavailable` | `upgrade`: a release resource could not be downloaded | `url` | Retry later |
+  | `upgrade_release_invalid` | `upgrade`: no release, or its manifest, checksums, or this target's archive are missing, malformed, or over their size bound | `url` | Report it; keep the installed version |
+  | `upgrade_verification_failed` | `upgrade`: the archive's digest, entries, or reported version are wrong; nothing changed | `asset` | Report it; keep the installed version |
+  | `upgrade_failed` | `upgrade`: staging or replacing failed; the installation is unchanged or restored | `executable` | Read the message; retry from an independent terminal if it names redirection |
+  | `upgrade_recovery_required` | `upgrade`: the old executable could not be moved back | `executable`, `backup` | Do the move in `error.hint`, or reinstall |
+  | `upgrade_unsupported` | `upgrade`: this build is not a stable release for `win32-x64` | `runningVersion` | Reinstall a release |
 
 - After `child_failed`, `base_modified`, or `publish_failed` the lock is
   already released and any staged output is left in place, with its path in

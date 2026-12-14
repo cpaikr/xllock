@@ -6,10 +6,14 @@
   the next version of a timestamp-versioned Excel workbook, and the `xllock`
   agent skill that drives it.
 - xllock never starts Excel, never uses COM, and never parses, modifies, or
-  deletes a workbook. It lists files, hashes them, holds a lock, runs a child
-  command, and writes only under `.xllock/`. The one exception is moving the
-  child's finished output from `.xllock/staging/` into the series folder,
-  never over an existing file.
+  deletes a workbook. `run` and `status` list files, hash them, hold a lock,
+  run a child command, and write only under `.xllock/`, never touching the
+  network. The one exception there is moving the child's finished output
+  from `.xllock/staging/` into the series folder, never over an existing
+  file.
+- `upgrade` is the one command that uses the network and the one that writes
+  outside `.xllock/`: it replaces xllock's own receipt-managed executable
+  and receipt in the installation folder. It never touches a workbook.
 
 ## Read first
 
@@ -33,8 +37,10 @@
 - A fact about Excel or Windows file behavior is verified only after it has
   been observed. Until then it stays marked unverified in the plan or the
   architecture.
-- Tests must not need Excel: series members are placeholder files and the
-  child is a test binary.
+- Tests must not need Excel or the network: series members are placeholder
+  files, the child is a test binary, and upgrade tests serve a fixture
+  release from a loopback HTTP server through the debug-only
+  `XLLOCK_FIXTURE_*` variables.
 - Before pushing, run `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings`, and `cargo test`. CI runs the
   same three on Windows only, for the owner's pull requests and pushes to
