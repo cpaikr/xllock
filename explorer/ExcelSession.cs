@@ -59,30 +59,86 @@ internal sealed class ExcelSession : IDisposable
         var known = new HashSet<int>();
         foreach (var p in Process.GetProcessesByName("EXCEL"))
             using (p) known.Add(p.Id);
-        Type type = Type.GetTypeFromProgID("Excel.Application");
-        if (type == null) throw new InvalidOperationException("데스크톱 Excel을 찾을 수 없습니다.");
+        string step = "Excel 시작 준비";
+        ExcelRetry retry = null;
         try
         {
-            dynamic app = Activator.CreateInstance(type);
-            int pid;
-            GetWindowThreadProcessId(new IntPtr((int)app.Hwnd), out pid);
-            if (pid == 0 || known.Contains(pid) || app.Visible || app.UserControl)
-                throw new InvalidOperationException("별도의 Excel 창을 만들 수 없습니다.");
-            process = Process.GetProcessById(pid);
-            books = app.Workbooks;
-            if (((dynamic)books).Count != 0)
-                throw new InvalidOperationException("새 Excel 창에 다른 파일이 열려 있어 중단했습니다.");
-            book = OpenChecked(app, books, path, readOnly);
-            if (!readOnly) PersonalUnavailable = !LoadPersonal(app, books);
-            ComEventsHelper.Combine(book, Events, 1546, new BeforeClose(OnClose));
-            ComEventsHelper.Combine(book, Events, 2900, new Action<bool>(AfterSave));
-            app.Visible = true;
+            Type type = Type.GetTypeFromProgID("Excel.Application");
+            if (type == null) throw new InvalidOperationException("데스크톱 Excel을 찾을 수 없습니다.");
+            using (retry = new ExcelRetry())
+            {
+                step = "Excel 시작";
+                dynamic app = Activator.CreateInstance(type);
+                step = "새 Excel 창 확인";
+                int pid;
+                GetWindowThreadProcessId(new IntPtr((int)app.Hwnd), out pid);
+                if (pid == 0 || known.Contains(pid) || app.Visible || app.UserControl)
+                    throw new InvalidOperationException("별도의 Excel 창을 만들 수 없습니다.");
+                process = Process.GetProcessById(pid);
+                step = "열린 통합 문서 확인";
+                books = app.Workbooks;
+                if (((dynamic)books).Count != 0)
+                    throw new InvalidOperationException("새 Excel 창에 다른 파일이 열려 있어 중단했습니다.\n" + RecoveryHint);
+                step = readOnly ? "읽기 전용으로 열기" : "작업 사본 열기";
+                book = OpenChecked(app, books, path, readOnly);
+                if (!readOnly)
+                {
+                    step = "개인용 매크로 통합 문서 준비";
+                    PersonalUnavailable = !LoadPersonal(app, books);
+                }
+                step = "저장 및 닫기 이벤트 연결";
+                ComEventsHelper.Combine(book, Events, 1546, new BeforeClose(OnClose));
+                ComEventsHelper.Combine(book, Events, 2900, new Action<bool>(AfterSave));
+                step = "Excel 창 표시";
+                app.Visible = true;
+            }
         }
         catch (Exception e)
         {
             Dispose();
-            throw new IOException("Excel에서 파일을 열 수 없습니다. 데스크톱 Excel과 파일 권한을 확인하세요.\n" + e.Message, e);
+            throw OpenFailure(e, step, retry == null ? 0 : retry.Retries,
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
         }
+    }
+
+    const string RecoveryHint = "Excel을 직접 열어 문서 복구나 확인 창이 있는지 확인하세요.\n필요한 복구본은 다른 이름으로 저장한 뒤 다시 시도하세요.";
+
+    internal static IOException OpenFailure(Exception error, string step, int retries, string local)
+    {
+        Exception cause = error.GetBaseException();
+        string detail = step + " (0x" + cause.HResult.ToString("X8") + ", 재시도 " + retries + "회)";
+        // A diagnostic must never contain a workbook path or Excel's raw
+        // exception text. Keep just the most recent startup failure.
+        if (!String.IsNullOrEmpty(local))
+        {
+            try
+            {
+                string dir = Path.Combine(local, "xllock");
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "excel-open-error.log"),
+                    DateTimeOffset.Now.ToString("o") + " " + detail + Environment.NewLine);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Security.SecurityException) { }
+        }
+
+        string message;
+        switch ((uint)cause.HResult)
+        {
+            case 0x80010001: // RPC_E_CALL_REJECTED
+            case 0x8001010A: // RPC_E_SERVERCALL_RETRYLATER
+            case 0x8001010B: // RPC_E_SERVERCALL_REJECTED
+                message = "Excel이 xllock의 요청을 받아들이지 않았습니다.\n" + RecoveryHint;
+                break;
+            case 0x80070005: // E_ACCESSDENIED
+                message = "접근이 거부되었습니다. Excel과 파일의 접근 권한을 확인하세요.";
+                break;
+            default:
+                message = "Excel에서 파일을 열지 못했습니다.\n" + cause.Message;
+                break;
+        }
+        return new IOException(message + "\n실패 단계  " + detail, error);
     }
 
     // COM startup skips XLSTART. Only the user's personal macro workbook

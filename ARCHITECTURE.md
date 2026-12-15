@@ -1,7 +1,8 @@
 # Architecture
 
-**Status: v0.2.3 adds read-only browsing and personal macros for edits
-to the Explorer launcher. The CLI process and upgrade contracts are unchanged.**
+**Status: Explorer retries rejected startup calls in v0.2.4.
+The CLI process and
+upgrade contracts are unchanged.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
@@ -176,6 +177,17 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    window and restore both settings before tracking saves. A COM failure
    opening this optional book leaves editing available with a warning.
    Read-only sessions and automation children do not use this step.
+
+   During step 4 only, [ExcelRetry](explorer/ExcelRetry.cs) installs an
+   [OLE message filter](https://learn.microsoft.com/en-us/windows/win32/api/objidl/nf-objidl-imessagefilter-retryrejectedcall)
+   on the launcher's STA. COM retries just the rejected call after 200 ms
+   for `SERVERCALL_REJECTED` and `SERVERCALL_RETRYLATER`. All steps share
+   ten seconds from the first rejection. This bounds retry scheduling.
+   Excel can take longer to complete an accepted call. The filter disables
+   retries and restores the previous filter before close tracking. A failed
+   open reports the step and writes a best-effort, single-record
+   [diagnostic](README.md#edit-from-explorer) outside the workbook folder.
+   Document Recovery as a trigger for rejection remains unverified.
 5. Track the workbook's COM identity across saves. AfterSave captures
    Save As even before the next poll. BeforeClose alone cannot prove
    closure because it can be cancelled. Require closure evidence as well

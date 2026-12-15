@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
 internal sealed class UiTests : Launcher.IDesktop
@@ -47,7 +48,7 @@ internal sealed class UiTests : Launcher.IDesktop
         if (path == Path.Combine(dir, "PERSONAL.xlsb"))
         {
             Check(AutomationSecurity == 2 && !EnableEvents && ReadOnly);
-            if (mode == "failed") throw new System.Runtime.InteropServices.COMException();
+            if (mode == "failed") throw new COMException();
         }
         else Check(AutomationSecurity == 3);
         FullName = path;
@@ -220,6 +221,53 @@ internal sealed class UiTests : Launcher.IDesktop
         File.WriteAllText(latest, "v2");
     }
 
+    [DllImport("ole32.dll")]
+    static extern int CoRegisterMessageFilter(IOleMessageFilter filter, out IOleMessageFilter previous);
+
+    void StartupFailures()
+    {
+        Check(ExcelRetry.RetryDelay(1, 9800) == 200 && ExcelRetry.RetryDelay(2, 9801) == -1);
+        Check(ExcelRetry.RetryDelay(0, 0) == -1);
+        var rejected = new COMException(latest, unchecked((int)0x80010001));
+        // Restore any previous filter on the STA even when startup fails.
+        using (var outer = new ExcelRetry())
+        {
+            var inner = new ExcelRetry();
+            try
+            {
+                using (inner)
+                {
+                    Check(inner.RetryRejectedCall(IntPtr.Zero, 0, 1) == 200);
+                    Check(inner.RetryRejectedCall(IntPtr.Zero, 0, 2) == 200);
+                    Check(inner.Retries == 2);
+                    throw rejected;
+                }
+            }
+            catch (COMException error) { Check(error == rejected); }
+            Check(inner.RetryRejectedCall(IntPtr.Zero, 0, 1) == -1);
+            IOleMessageFilter restored;
+            Check(CoRegisterMessageFilter(outer, out restored) == 0 && restored == outer);
+        }
+
+        string step = "작업 사본 열기";
+        var failure = ExcelSession.OpenFailure(new System.Reflection.TargetInvocationException(rejected), step, 2, dir);
+        Check(failure.Message.Contains("문서 복구") && !failure.Message.Contains("권한"));
+        string file = Path.Combine(dir, "xllock", "excel-open-error.log");
+        string record = File.ReadAllText(file);
+        Check(record.Contains(step) && record.Contains("0x80010001") && record.Contains("2회"));
+        Check(!record.Contains(dir) && !record.Contains(Path.GetFileName(latest)));
+        foreach (uint code in new uint[] { 0x8001010A, 0x8001010B })
+            Check(ExcelSession.OpenFailure(new COMException(latest, (int)code), step, 0, dir).Message.Contains("문서 복구"));
+        failure = ExcelSession.OpenFailure(new UnauthorizedAccessException(), "Excel 시작", 0, dir);
+        Check(failure.Message.Contains("권한") && !failure.Message.Contains("문서 복구"));
+        Check(File.ReadAllLines(file).Length == 1 && !File.ReadAllText(file).Contains(step));
+        // The log is optional. Even a blocked path must leave the original cause intact.
+        var other = new COMException("다른 오류", unchecked((int)0x800A03EC));
+        failure = ExcelSession.OpenFailure(other, step, 0, selected);
+        Check(failure.InnerException == other && failure.Message.Contains(other.Message) &&
+            !failure.Message.Contains("권한") && !failure.Message.Contains("문서 복구"));
+    }
+
     [STAThread]
     static int Main()
     {
@@ -229,6 +277,7 @@ internal sealed class UiTests : Launcher.IDesktop
             // redirected stdin even on a machine with a legacy code page.
             Console.InputEncoding = System.Text.Encoding.UTF8;
             var test = new UiTests();
+            test.StartupFailures();
             var close = new ExcelSession.CloseState { Closing = true };
             close.StillOpen(test);
             Check(close.Confirm());

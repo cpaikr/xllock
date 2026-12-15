@@ -731,6 +731,43 @@ VBA execution and trust decisions remain unverified. The combined build
 passed format, clippy, 102 Rust tests and Explorer setup, registration and
 UI checks (`.tmp/release-37376/`). Use the combined commit for release.
 
+### Rejected Excel startup calls (v0.2.4)
+
+On 2026-12-15 the installed launcher matched the public v0.2.3 asset.
+An open failed with `RPC_E_CALL_REJECTED`. An Excel process started at
+that time still had no main window about 18 minutes later. An earlier
+Excel crash was recorded about two hours before the failure. The exact
+call and any connection to Document Recovery remain unverified. Never
+close other sessions or dismiss recovery prompts automatically.
+
+The [startup filter](explorer/ExcelRetry.cs) retries only rejected COM
+calls. See [the open sequence](ARCHITECTURE.md#explorer-and-xllock-manual)
+for scope and timing. Independent review identified that filter cleanup
+must not abandon a visible workbook. Disable retries before restoring
+the previous filter and keep tracking if OLE refuses restoration.
+
+- Reproduced `0x80010001` using a second Windows STA and an automation
+  object. The final probe rejected open and verification calls twice
+  each. One read-only open succeeded, the security setting was restored,
+  and persistent refusal stopped at 9.95 s from the same retry window.
+  See `.tmp/excel-rejection/Probe.cs` and `native.log`. This exercised a
+  substitute workbook and real COM. Excel recovery was not induced.
+- Format, clippy, 102 Rust tests, Explorer build, setup, registration
+  and UI tests passed. The sandbox could list a denied folder. The
+  normal Windows run passed in `.tmp/excel-rejection/windows-test.log`.
+- Tested replacing an active launcher in isolation with a paused
+  `--check` and a fake CLI. Both the running and next checks passed.
+  Applied the verified launcher locally, preserving the existing session,
+  the managed CLI, its receipt and file associations. Installed `--check`
+  passed. The build and backup are `.tmp/excel-rejection/xllock-explorer.exe`
+  and `.tmp/excel-rejection/original-0.2.3.exe`. Both report 0.2.3.
+  A reinstall from the public release replaces the local fix.
+
+Release v0.2.4 from the tested commit following the [runbook](docs/release.md).
+Verify the candidate and public assets against that commit and the local
+bundle in `target/publish/0.2.4/` against its manifest. Check the failed
+step and code if the error recurs.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file

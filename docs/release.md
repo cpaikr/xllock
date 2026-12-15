@@ -174,9 +174,9 @@ can still change releases by hand.
 Build and certify a bundle, then check it as the workflow does:
 
 ```powershell
-pwsh -NoProfile -File .\scripts\publish.ps1 0.2.3
+pwsh -NoProfile -File .\scripts\publish.ps1 0.2.4
 pwsh -NoProfile -File .\scripts\complete-github-release.ps1 -VerifyOnly `
-  -Directory target\publish\0.2.3 -Version 0.2.3 -Sha (git rev-parse HEAD)
+  -Directory target\publish\0.2.4 -Version 0.2.4 -Sha (git rev-parse HEAD)
 ```
 
 Exercise the publisher on hand-made bundles and a fake `gh`, without

@@ -2019,7 +2019,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xllock"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "jiff",
  "renamore",
@@ -2030,7 +2030,7 @@ dependencies = [
 
 [[package]]
 name = "xllock-cli"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "clap",
  "flate2",

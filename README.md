@@ -37,7 +37,7 @@ hook that runs after every shell command in an agent session: it prints
 nothing when all is well and reports each new stray version once, on
 stderr with exit status 2, so the session that saved it can redo the write.
 
-Windows x64 **0.2.3** adds read-only browsing to the
+Windows x64 **0.2.4** adds retries for busy Excel sessions to the
 [single Explorer download](#edit-from-explorer).
 Version 0.2.1 introduced Explorer editing,
 manual priority, a final publication check and same-name edit detection.
@@ -120,6 +120,20 @@ skip this step.
 Workbooks relying on relative paths, links, macros or a particular filename
 need special care because the working folder and name change. Use one
 machine and local storage. Cloud sync and shared folders are unsupported.
+
+If Excel rejects an open request (`0x80010001`), start Excel from the
+Start menu and check for a prompt or the
+[Document Recovery pane](https://support.microsoft.com/en-us/office/collab-files/recover-your-microsoft-365-files).
+Save any needed recovery copies under separate names outside the series
+and compare them with the latest version before resuming work. Avoid
+ending Excel in Task Manager. Other workbooks may have unsaved changes.
+
+Starting with 0.2.4, Explorer retries rejected calls for up to ten
+seconds from the first rejection. If opening still fails, the dialog
+identifies the failed step, error code and retry count. The launcher
+keeps the latest failure with its timestamp in
+`%LOCALAPPDATA%\xllock\excel-open-error.log` when writable. It omits
+workbook names, paths and Excel's message text.
 
 If publication fails, **keep the working copy**. Use its reported path or
 `status`'s `staged` list, compare it with the latest version and decide
