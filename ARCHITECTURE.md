@@ -1,7 +1,7 @@
 # Architecture
 
-**Status: v0.2.3 adds read-only browsing and personal macros for edits to the Explorer
-launcher. The CLI process and upgrade contracts are unchanged.**
+**Status: v0.2.3 adds read-only browsing and personal macros for edits
+to the Explorer launcher. The CLI process and upgrade contracts are unchanged.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about

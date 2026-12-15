@@ -727,8 +727,9 @@ read-only. Hiding a visible window dirtied it, so preserve a clean Saved
 flag. Both sessions saved and confirmed closure of their own test copy.
 Explorer UI and standalone tests passed. Local 0.2.2 launcher patched
 separately, with backup and harness under `.tmp/personal/`. Actual user
-VBA execution and trust decisions remain unverified. Certify the combined
-Explorer build with the M9 checks above.
+VBA execution and trust decisions remain unverified. The combined build
+passed format, clippy, 102 Rust tests and Explorer setup, registration and
+UI checks (`.tmp/release-37376/`). Use the combined commit for release.
 
 ## Open decisions
 
