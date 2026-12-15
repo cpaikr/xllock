@@ -78,6 +78,7 @@ pub enum Error {
     BaseMoved {
         expected: String,
         base: String,
+        changed_bytes: bool,
         publications: Vec<PublishedEdit>,
     },
     /// At least one member is open for editing elsewhere.
@@ -135,12 +136,15 @@ pub enum Error {
 /// Why a staged output was not published.
 #[derive(Debug)]
 pub enum PublishBlock {
+    Conflict(String),
     /// Hashing or moving it failed: the name is taken, or a program holds
     /// the file open.
     Io(std::io::Error),
     /// Processes the command started were still running after the wait, so
     /// the staged output could still change; it was not hashed.
-    StillRunning { pids: Vec<u32> },
+    StillRunning {
+        pids: Vec<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +212,7 @@ impl Error {
                 }
                 text
             }
+            Self::BaseMoved { base, changed_bytes: true, .. } => format!("{base} changed since the edit was planned"),
             Self::BaseMoved { expected, base, .. } => format!("the resolved base is {base}, not {expected}"),
             Self::OpenElsewhere { open } => {
                 let files: Vec<String> = open
@@ -239,6 +244,9 @@ impl Error {
                 Some(_) => format!("{base} changed while the command ran; nothing was published"),
                 None => format!("{base} could not be read after the command ran; nothing was published"),
             },
+            Self::PublishFailed { cause: PublishBlock::Conflict(reason), .. } => {
+                format!("nothing was published: {reason}")
+            }
             Self::PublishFailed { output, cause: PublishBlock::Io(source), .. } => {
                 format!("could not move the output to {}: {source}", output.display())
             }
@@ -263,14 +271,16 @@ impl Error {
         Some(match self {
             Self::Locked { .. } => "retry later; another writer is saving this series",
             Self::BaseMoved { .. } => {
-                "read the current base, plan the edit against it, and retry with it as --expect-base"
+                "read the current bytes, replan, then pass --expect-base and --expect-base-sha256"
             }
             Self::OpenElsewhere { .. } => "ask the person once to save and close the workbook, then retry",
             Self::AmbiguousLatest { .. } => "ask which version is current and retry with --base <file>",
             Self::NoSeries { .. } => "pass the path of an existing version, such as Lead_261210_1600.xlsx",
             Self::ChildFailed { .. } => "read the command's output on stderr; the lock is released",
             Self::BaseModified { .. } => "tell the person; the base may need restoring from a backup",
-            Self::PublishFailed { .. } => "make sure the command closed its output and the name is free, then retry",
+            Self::PublishFailed { .. } => {
+                "keep details.staged, close editors, compare with the latest version and replan before retrying; never overwrite or auto-merge"
+            }
             Self::InvalidBase { .. } => "pass the file name of an existing version of the same series",
             Self::InvalidRoot { .. } => "pass an existing folder, or omit --root to audit the current folder",
             Self::ReservedName { .. } => "rename the workbook series; names such as CON, NUL, or COM1 are not allowed",

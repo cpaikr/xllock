@@ -27,14 +27,33 @@ impl SeriesLock {
     /// Takes the lock, retrying every [`POLL`] for up to `wait`. `Ok(None)`
     /// when another process still holds it after `wait`.
     pub fn acquire(path: &Path, wait: Duration) -> std::io::Result<Option<Self>> {
+        Self::retry(path, wait, || Ok(true))
+    }
+
+    /// Check for a reservation *after* taking the writer lock, on every
+    /// attempt. The successful test is the admission point. A person
+    /// registering later waits for this writer, but no queued writer can
+    /// slip past a registered request. Never sleep holding the writer lock.
+    pub(crate) fn writer(path: &Path, manual: &Path, wait: Duration) -> std::io::Result<Option<Self>> {
+        Self::retry(path, wait, || Ok(!Self::is_held(manual)?))
+    }
+
+    fn retry(path: &Path, wait: Duration, admit: impl Fn() -> std::io::Result<bool>) -> std::io::Result<Option<Self>> {
         let file = open_lock_file(path)?;
         // A wait too long to represent is no deadline at all.
         let deadline = Instant::now().checked_add(wait);
+        #[cfg(debug_assertions)]
+        let mut signal = std::env::var_os("XLLOCK_FIXTURE_WAITING").is_some();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Some(Self { _file: file })),
+                Ok(()) if admit()? => return Ok(Some(Self { _file: file })),
+                Ok(()) => file.unlock()?,
                 Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Error(e)) => return Err(e),
+            }
+            #[cfg(debug_assertions)]
+            if std::mem::take(&mut signal) {
+                eprintln!("waiting");
             }
             let now = Instant::now();
             match deadline {

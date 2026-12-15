@@ -2,6 +2,8 @@
 //! checks, the caller runs the child, [`Prepared::finish`] publishes and
 //! releases.
 
+use std::fs::{File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,7 @@ pub struct Request {
     pub series: PathBuf,
     /// The version the caller planned against.
     pub expect_base: Option<String>,
+    pub expect_digest: Option<Digest>,
     /// The base the caller chose to settle `ambiguous_latest`.
     pub base: Option<String>,
     pub wait: Duration,
@@ -52,8 +55,8 @@ pub struct Prepared {
     series: SeriesRef,
     record: HolderRecord,
     base_digest: Digest,
-    /// The output's stamp.
-    next: Stamp,
+    members: Vec<Version>,
+    modified: Vec<std::time::SystemTime>,
     started: Instant,
     waited: Duration,
     notices: Vec<Notice>,
@@ -148,7 +151,7 @@ fn record_refusal(series: &SeriesRef, request: &Request, waited: Duration, refus
 /// while a member is open elsewhere, refuse an ambiguous latest. The local
 /// time once the lock is held names the output and the run. Each refusal is
 /// appended to the ledger; a `locked` one without the lock.
-pub fn begin(request: Request) -> Result<Prepared, Error> {
+pub fn begin(request: &Request) -> Result<Prepared, Error> {
     let series =
         SeriesRef::from_path(&request.series).map_err(|reason| Error::not_a_series(&request.series, reason))?;
     let chosen = request.base.as_deref().map(file_name);
@@ -160,18 +163,70 @@ pub fn begin(request: Request) -> Result<Prepared, Error> {
 
     let wait_started = Instant::now();
     let lock_path = series.lock_path();
-    let Some(lock) = SeriesLock::acquire(&lock_path, request.wait).map_err(Error::io("lock", &lock_path))? else {
+    let Some(lock) =
+        SeriesLock::writer(&lock_path, &series.manual_path(), request.wait).map_err(Error::io("lock", &lock_path))?
+    else {
         let waited = wait_started.elapsed();
-        let holder = HolderRecord::read(&series.holder_path());
-        record_refusal(&series, &request, waited, Refused::Locked { held_by: holder.as_ref().map(HeldBy::from) });
+        let holder = SeriesLock::is_held(&lock_path)
+            .unwrap_or(false)
+            .then(|| HolderRecord::read(&series.holder_path()))
+            .flatten();
+        record_refusal(&series, request, waited, Refused::Locked { held_by: holder.as_ref().map(HeldBy::from) });
         return Err(Error::Locked { waited, holder: holder.map(Box::new) });
     };
-    let waited = wait_started.elapsed();
+    prepare(series, request, lock, wait_started.elapsed())
+}
+
+/// A process-scoped request, independent of the current writer. The
+/// launcher can disconnect at any point without leaving a queue entry.
+pub struct Manual {
+    series: SeriesRef,
+    request: Request,
+    _reservation: SeriesLock,
+}
+
+impl Manual {
+    pub fn reserve(path: &Path) -> Result<Self, Error> {
+        let series = SeriesRef::from_path(path).map_err(|reason| Error::not_a_series(path, reason))?;
+        if series.members().map_err(Error::io("list", series.dir()))?.is_empty() {
+            return Err(Error::NoSeries { path: path.to_owned(), reason: NoSeriesReason::NoMembers });
+        }
+        let request = Request {
+            series: path.to_owned(),
+            expect_base: None,
+            expect_digest: None,
+            base: None,
+            wait: Duration::ZERO,
+            holder: Some("Explorer".into()),
+            message: EditMessage("사용자가 Excel에서 직접 편집 중".into()),
+            started: Instant::now(),
+        };
+        let manual = series.manual_path();
+        let reservation = SeriesLock::acquire(&manual, crate::lock::POLL)
+            .map_err(Error::io("reserve", &manual))?
+            .ok_or(Error::Locked { waited: request.started.elapsed(), holder: None })?;
+        Ok(Self { series, request, _reservation: reservation })
+    }
+
+    pub fn try_begin(&self) -> Result<Prepared, Error> {
+        let path = self.series.lock_path();
+        let lock = SeriesLock::acquire(&path, Duration::ZERO).map_err(Error::io("lock", &path))?.ok_or_else(|| {
+            Error::Locked {
+                waited: self.request.started.elapsed(),
+                holder: HolderRecord::read(&self.series.holder_path()).map(Box::new),
+            }
+        })?;
+        prepare(self.series.clone(), &self.request, lock, self.request.started.elapsed())
+    }
+}
+
+fn prepare(series: SeriesRef, request: &Request, lock: SeriesLock, waited: Duration) -> Result<Prepared, Error> {
+    let chosen = request.base.as_deref().map(file_name);
     let now = jiff::Zoned::now();
 
     let members = series.members().map_err(Error::io("list", series.dir()))?;
     let Some(newest) = members.last() else {
-        return Err(Error::NoSeries { path: request.series, reason: NoSeriesReason::NoMembers });
+        return Err(Error::NoSeries { path: request.series.clone(), reason: NoSeriesReason::NoMembers });
     };
     let base = match chosen {
         Some(chosen) => members
@@ -206,22 +261,34 @@ pub fn begin(request: Request) -> Result<Prepared, Error> {
         && !same_name(expected, &base.file)
     {
         let publications = publications_since(&series.ledger_path(), &members, expected, base);
-        record_refusal(&series, &request, waited, Refused::BaseMoved);
-        return Err(Error::BaseMoved { expected: expected.to_owned(), base: base.file.clone(), publications });
+        record_refusal(&series, request, waited, Refused::BaseMoved);
+        return Err(Error::BaseMoved {
+            expected: expected.to_owned(),
+            base: base.file.clone(),
+            changed_bytes: false,
+            publications,
+        });
     }
 
     let probed = open_members(series.dir(), &members)?;
     if !probed.open.is_empty() {
-        record_refusal(&series, &request, waited, Refused::OpenElsewhere { open: probed.open.len() });
+        record_refusal(&series, request, waited, Refused::OpenElsewhere { open: probed.open.len() });
         return Err(Error::OpenElsewhere { open: probed.open });
     }
 
+    let modified = members
+        .iter()
+        .map(|m| {
+            let path = series.dir().join(&m.file);
+            path.metadata().and_then(|meta| meta.modified()).map_err(Error::io("stat", path))
+        })
+        .collect::<Result<_, _>>()?;
     let newest_path = series.dir().join(&newest.file);
     let newest_digest = Digest::of_file(&newest_path).map_err(Error::io("hash", &newest_path))?;
     if chosen.is_none() {
         let duplicates = duplicates_of(series.dir(), &members, &probed.sizes, newest_digest)?;
         if !duplicates.is_empty() {
-            record_refusal(&series, &request, waited, Refused::AmbiguousLatest);
+            record_refusal(&series, request, waited, Refused::AmbiguousLatest);
             return Err(Error::AmbiguousLatest { newest: newest.file.clone(), duplicates });
         }
     }
@@ -232,18 +299,69 @@ pub fn begin(request: Request) -> Result<Prepared, Error> {
         Digest::of_file(&path).map_err(Error::io("hash", &path))?
     };
 
+    if let Some(expected) = request.expect_base.as_deref().map(file_name)
+        && request.expect_digest.is_some_and(|d| d != base_digest)
+    {
+        record_refusal(&series, request, waited, Refused::BaseMoved);
+        return Err(Error::BaseMoved {
+            expected: expected.to_owned(),
+            base: base.file.clone(),
+            changed_bytes: true,
+            publications: Vec::new(),
+        });
+    }
     let ledger_path = series.ledger_path();
     let lines = ledger::read(&ledger_path).map_err(Error::io("read", &ledger_path))?;
     let notices = unrecorded_newest(&lines, &newest.file, newest_digest).into_iter().collect();
 
     let run_dir = record.staged.parent().expect("the staged output is inside its run folder");
-    std::fs::create_dir_all(run_dir).map_err(Error::io("create", run_dir))?;
+    std::fs::create_dir_all(series.staging_dir()).map_err(Error::io("create", run_dir))?;
+    std::fs::create_dir(run_dir).map_err(Error::io("create", run_dir))?;
 
     let started = request.started;
-    Ok(Prepared { series, record, base_digest, next, started, waited, notices, holder_file, lock })
+    Ok(Prepared { series, record, base_digest, members, modified, started, waited, notices, holder_file, lock })
+}
+
+// A concurrent status hash can briefly share a member. Retry only
+// sharing violations, bounded across all members, never skip a failure.
+fn protect(path: &Path, deadline: Instant) -> Result<File, PublishBlock> {
+    loop {
+        match OpenOptions::new().read(true).share_mode(0).open(path) {
+            Ok(file) => return Ok(file),
+            Err(e) if crate::held_open(&e) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(PublishBlock::Conflict(format!("{} is open or unavailable: {e}", path.display()))),
+        }
+    }
 }
 
 impl Prepared {
+    pub fn base_digest(&self) -> Digest {
+        self.base_digest
+    }
+
+    /// Keep each member closed to editors from the last check through
+    /// rename. Metadata also catches ordinary saves to older members
+    /// completed between probes. A final list catches intervening names.
+    fn protect_members(&self, deadline: Instant) -> Result<Vec<File>, PublishBlock> {
+        let mut handles = Vec::with_capacity(self.members.len());
+        for (member, modified) in self.members.iter().zip(&self.modified) {
+            if member.file == self.record.base {
+                continue; // already held since the base hash
+            }
+            let handle = protect(&self.series.dir().join(&member.file), deadline)?;
+            let current = handle.metadata().and_then(|m| m.modified()).map_err(PublishBlock::Io)?;
+            if current != *modified {
+                return Err(PublishBlock::Conflict(format!("{} was saved during the edit", member.file)));
+            }
+            handles.push(handle);
+        }
+        if self.series.members().map_err(PublishBlock::Io)? != self.members {
+            return Err(PublishBlock::Conflict("series membership changed during the edit".into()));
+        }
+        Ok(handles)
+    }
     pub fn series(&self) -> &SeriesRef {
         &self.series
     }
@@ -271,6 +389,7 @@ impl Prepared {
     /// append to the ledger and release the lock. A staged output that is
     /// not published stays where it is.
     pub fn finish(self, child: ChildEnd) -> Result<Finished, Error> {
+        const SHARE_DELETE: u32 = 4;
         let ChildEnd { exit: child, child: child_time, still_running } = child;
         let staged = self.record.staged.clone();
         let base = self.base_path();
@@ -278,9 +397,23 @@ impl Prepared {
         let staged_exists = staged.is_file();
         // A staged output that a surviving process may still change is not
         // hashed: its digest would not describe what stays on disk.
-        let staged_digest = (staged_exists && still_running.is_empty()).then(|| Digest::of_file(&staged));
+        // Allow rename, but exclude writes during the staged hash and move.
+        let staged_file = (staged_exists && still_running.is_empty())
+            .then(|| OpenOptions::new().read(true).share_mode(SHARE_DELETE).open(&staged));
+        let staged_digest = staged_file.as_ref().map(|file| match file {
+            Ok(file) if file.metadata().is_ok_and(|meta| meta.len() == 0) => {
+                Err(std::io::Error::other("the staged file is empty"))
+            }
+            Ok(file) => Digest::of_reader(file),
+            Err(e) => Err(std::io::Error::other(e.to_string())),
+        });
         let output_sha256 = staged_digest.as_ref().and_then(|d| d.as_ref().ok().copied());
-        let base_after = Digest::of_file(&base).ok();
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let guarded = (output_sha256.is_some() && matches!(child, Ok(0))).then(|| protect(&base, deadline));
+        let base_after = match &guarded {
+            Some(Ok(handle)) => Digest::of_reader(handle).ok(),
+            _ => Digest::of_file(&base).ok(),
+        };
         let base_changed = base_after != Some(self.base_digest);
         let exit_code = child.as_ref().ok().copied();
 
@@ -315,16 +448,18 @@ impl Prepared {
                     output: output.clone(),
                     cause: PublishBlock::Io(source),
                 }),
-                Some(Ok(digest)) => match renamore::rename_exclusive(&staged, &output) {
-                    Ok(()) => Ok(Publication::Published { digest }),
-                    Err(source) => Err(Error::PublishFailed {
-                        staged: staged.clone(),
-                        output: output.clone(),
-                        cause: PublishBlock::Io(source),
-                    }),
-                },
+                Some(Ok(digest)) if digest == self.base_digest => Ok(Publication::NoOutput),
+                Some(Ok(digest)) => guarded
+                    .expect("a successful child with a hashed output checks the base")
+                    .and_then(|_base_handle| {
+                        let _others = self.protect_members(deadline)?;
+                        renamore::rename_exclusive(&staged, &output).map_err(PublishBlock::Io)?;
+                        Ok(Publication::Published { digest })
+                    })
+                    .map_err(|cause| Error::PublishFailed { staged: staged.clone(), output: output.clone(), cause }),
             },
         };
+        drop(staged_file);
         let outcome = match &result {
             Ok(Publication::Published { .. }) => Outcome::Published,
             Ok(Publication::NoOutput) => Outcome::NoOutput,
@@ -364,7 +499,7 @@ impl Prepared {
                 .members()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(|m| m.stamp > self.next)
+                .filter(|m| m.file != self.record.output && !self.members.contains(m))
                 .map(|m| m.file)
                 .collect(),
             _ => Vec::new(),
@@ -374,11 +509,17 @@ impl Prepared {
         drop(lock);
 
         let publication = result?;
+        if publication == Publication::NoOutput && output_sha256 == Some(base_digest) {
+            notices.push(Notice {
+                code: "unchanged_output",
+                message: format!("unchanged copy left at {}", staged.display()),
+            });
+        }
         if !newer.is_empty() {
             notices.push(Notice {
                 code: "newer_version_exists",
                 message: format!(
-                    "{} was published, but {} was saved meanwhile and is newer",
+                    "{} was published, but {} appeared during publication. Compare the versions before continuing",
                     record.output,
                     newer.join(", ")
                 ),

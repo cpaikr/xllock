@@ -1,7 +1,7 @@
 # Release
 
-xllock is published as a Windows x64 standalone executable through public
-GitHub Releases. This runbook owns the release assets, what a release run
+xllock ships a Windows x64 CLI and an optional Explorer launcher through
+public GitHub Releases. This runbook owns the release assets, what a release run
 certifies, and how a release is started, published, and recovered.
 [PLAN.md](../PLAN.md) owns delivery status; [README](../README.md#install)
 owns installation.
@@ -15,24 +15,33 @@ A release `vX.Y.Z` holds exactly these files, built by
 | Asset | Content |
 |---|---|
 | `xllock-X.Y.Z-win32-x64.tar.gz` | `xllock.exe` and `LICENSE.md` |
-| `install.ps1` | the installer, identical to `scripts/install/install.ps1` at the source commit |
+| `install.ps1` | the versioned CLI installer with optional `-Explorer` |
+| `xllock-explorer.exe` | optional Windows GUI, built from the top-level C# files in `explorer/` |
 | `SHA256SUMS` | one `<sha256>  <name>` line for each file above |
 | `release-manifest.json` | version, tag, source commit, and the archive's target and digest |
 
-The test child, `xllock-test-child.exe`, is never shipped.
+The CLI installer and `xllock upgrade` reject a second executable in the
+archive. The launcher ships separately. Only `install.ps1 -Explorer`
+verifies and installs the companion from beside the archive. Close manual
+edits before reinstalling. `upgrade` manages the CLI and receipt only.
+Before moving the launcher, switch defaults back to Excel and remove both
+Explorer options with the old copy. The test
+child and launcher tests are never shipped.
 
 ## What a release run certifies
 
 Every run of the **Release** workflow, candidate or tagged:
 
 1. runs the CI checks (`cargo fmt --check`,
-   `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`) on the
-   source commit, by calling `ci.yml`;
+   `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`
+   and the Explorer build, registration and UI tests) on the source
+   commit by calling `ci.yml`;
 2. reads the version from `Cargo.toml` and, for a tagged run, requires the
    tag to equal `v<version>`;
 3. runs `scripts/publish.ps1 <version>` on `windows-2025`, which builds the
-   executable, packs the bundle, installs the archive through the bundled
-   installer, and runs the installed executable;
+   CLI and launcher, packs the bundle, installs the archive through the
+   bundled installer, checks the separate launcher checksum and tests
+   the installed CLI including compatibility with manual editing;
 4. checks the bundle with
    [`scripts/complete-github-release.ps1`](../scripts/complete-github-release.ps1)
    `-VerifyOnly`: the exact file inventory, the archive contents, the
@@ -40,8 +49,9 @@ Every run of the **Release** workflow, candidate or tagged:
    version, tag, source commit, and archive digest;
 5. uploads the bundle as the `xllock-release` workflow artifact, kept 14 days.
 
-Everything builds and runs on Windows: the workspace does not build
-elsewhere, and its tests need Windows. Release binaries are not code-signed.
+The build needs Windows x64 and the .NET Framework 4.x C# compiler in
+`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319`. The tests use a fake
+registry and require no Excel installation. Release binaries are unsigned.
 
 ## Maintainer-controlled Actions
 
@@ -93,7 +103,8 @@ GitHub's generated notes are the release summary.
    ```powershell
    gh workflow run ci.yml --repo cpaikr/xllock --ref main
    git fetch origin main --tags
-   gh run list --repo cpaikr/xllock --workflow ci.yml --branch main --commit (git rev-parse origin/main) --status success
+   gh run list --repo cpaikr/xllock --workflow ci.yml --branch main `
+     --commit (git rev-parse origin/main) --status success
    ```
 
 4. Check that the tag is unused, then create and push only that tag:
@@ -102,11 +113,13 @@ GitHub's generated notes are the release summary.
    $ErrorActionPreference = 'Stop'
    git fetch origin main --tags
    $sourceSha = git rev-parse origin/main
-   $versions = @(git show "${sourceSha}:Cargo.toml" | Select-String -CaseSensitive '^version = "([0-9]+\.[0-9]+\.[0-9]+)"$')
-   if ($versions.Count -ne 1) { throw 'Expected one workspace version in Cargo.toml.' }
+   $pattern = '^version = "([0-9]+\.[0-9]+\.[0-9]+)"$'
+   $versions = @(git show "${sourceSha}:Cargo.toml" |
+     Select-String -CaseSensitive $pattern)
+   if ($versions.Count -ne 1) { throw 'Expected one workspace version.' }
    $sourceTag = "v$($versions[0].Matches[0].Groups[1].Value)"
    $remoteTag = git ls-remote --refs origin "refs/tags/$sourceTag"
-   if ($LASTEXITCODE -ne 0) { throw 'The remote tag lookup failed; it is not evidence that the tag is unused.' }
+   if ($LASTEXITCODE -ne 0) { throw 'Could not verify tag availability.' }
    if ($remoteTag) { throw "$sourceTag already exists." }
    git tag $sourceTag $sourceSha
    git push origin "refs/tags/$sourceTag"
@@ -157,9 +170,9 @@ can still change releases by hand.
 Build and certify a bundle, then check it as the workflow does:
 
 ```powershell
-pwsh -NoProfile -File .\scripts\publish.ps1 0.2.0
+pwsh -NoProfile -File .\scripts\publish.ps1 0.2.1
 pwsh -NoProfile -File .\scripts\complete-github-release.ps1 -VerifyOnly `
-  -Directory target\publish\0.2.0 -Version 0.2.0 -Sha (git rev-parse HEAD)
+  -Directory target\publish\0.2.1 -Version 0.2.1 -Sha (git rev-parse HEAD)
 ```
 
 Exercise the publisher on hand-made bundles and a fake `gh`, without

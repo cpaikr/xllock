@@ -1,0 +1,200 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+
+internal sealed class UiTests : Launcher.IDesktop
+{
+    readonly string selected, latest, dir;
+    FileStream external;
+    string mode;
+    int opens;
+
+    // Substitute for Excel's late-bound automation objects.
+    public int AutomationSecurity { get; set; }
+    public bool ReadOnly { get; set; }
+    public UiTests Application { get { return this; } }
+    public bool Ready { get; set; }
+    public string FullName { get; set; }
+    public int Count { get { return 1; } }
+    public object this[int index] { get { Check(index == 1); return this; } }
+
+    UiTests()
+    {
+        dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "회계 (Q3) & 검토");
+        Directory.CreateDirectory(dir);
+        selected = Path.Combine(dir, "가상_261201_1200.xlsm");
+        latest = Path.Combine(dir, "가상_261201_1201.xlsm");
+        File.WriteAllText(selected, "v1");
+        File.WriteAllText(latest, "v2");
+    }
+
+    static void Check(bool condition)
+    {
+        if (!condition) throw new Exception("unexpected launcher state");
+    }
+
+    public object Open(string path, int UpdateLinks, bool ReadOnly, bool IgnoreReadOnlyRecommended,
+                       bool Notify, bool AddToMru)
+    {
+        Check(AutomationSecurity == 3 && UpdateLinks == 0 && !Notify && !AddToMru && IgnoreReadOnlyRecommended);
+        FullName = path;
+        this.ReadOnly = mode == "mismatch" ? !ReadOnly : ReadOnly;
+        return this;
+    }
+
+    public void Ordinary(string path)
+    {
+        Check(mode == "plain" && File.ReadAllText(path) == "ordinary");
+        opens++;
+    }
+
+    public string Older(string path, string current)
+    {
+        Check(path == selected && current == latest);
+        if (mode == "oldCancel") return null;
+        if (mode == "oldRead") return "read";
+        Check(mode == "oldEdit");
+        return "edit";
+    }
+
+    public string Choose(Launcher.Turn busy, string exactRead, Func<Task<string>> wait)
+    {
+        Check(busy.open == Path.GetFileName(latest));
+        if (mode == "busyRead") { Check(exactRead == selected); return "read"; }
+        if (mode == "cancel") return null;
+        if (mode == "read") return "read";
+        Check(mode == "wait" && exactRead == selected);
+        var next = wait();
+        external.Dispose();
+        Check(next.Wait(10000));
+        return next.Result;
+    }
+
+    public string Open(string selection, string basis, string path, bool readOnly)
+    {
+        opens++;
+        if (mode == "oldRead" || mode == "busyRead")
+        {
+            Check(selection == selected && path == selected && basis == selected && readOnly);
+            Check(File.ReadAllText(path) == "v1");
+            return path;
+        }
+        Check(selection == (mode == "current" ? latest : selected) && basis == latest);
+        Check(readOnly == (mode == "read") && readOnly == (path == basis));
+        using (var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
+            Check(reader.ReadToEnd() == "v2");
+        if (mode == "unavailable") throw new IOException("Excel unavailable");
+        if (mode == "saveAs")
+        {
+            File.AppendAllText(path, "+draft");
+            string separate = Path.Combine(dir, "separate.xlsm");
+            File.WriteAllText(separate, "separate");
+            return separate;
+        }
+        if (mode == "wait") File.AppendAllText(path, "+User");
+        return path;
+    }
+
+    public void Notify(string text) { Check(!String.IsNullOrEmpty(text)); }
+
+    void Exercise(string action)
+    {
+        mode = action;
+        opens = 0;
+        bool busy = action == "read" || action == "cancel" || action == "wait" || action == "busyRead";
+        bool open = action.StartsWith("old") || action == "busyRead" || action == "wait" || action == "current";
+        string pick = mode == "current" ? latest : selected;
+        using (external = busy ? new FileStream(latest, FileMode.Open, FileAccess.ReadWrite, FileShare.Read) : null)
+        using (var client = new Launcher(pick))
+        {
+            try { client.Run(pick, this, open); Check(mode != "unavailable"); }
+            catch (IOException e) { if (mode != "unavailable" || !e.Message.Contains("Excel unavailable")) throw; }
+        }
+        Check(opens == (action == "cancel" || action == "oldCancel" ? 0 : 1));
+        Check(File.ReadAllText(latest) == "v2" && File.ReadAllText(selected) == "v1");
+        var versions = Directory.GetFiles(dir,"가상_*.xlsm");
+        Check(versions.Length == (action == "wait" ? 3 : 2));
+        if (action == "wait") Check(versions.Any(p => File.ReadAllText(p) == "v2+User"));
+    }
+
+    void Routes()
+    {
+        bool open;
+        mode = "plain";
+        foreach (string ext in new[] { ".XLSX", ".xlsb", ".xlsm" })
+        {
+            string path = Path.Combine(dir, "일반 & 검토" + ext);
+            File.WriteAllText(path, "ordinary");
+            Check(Launcher.Selection(new[] { "--open", path }, out open) == path && open);
+            Check(Launcher.Selection(new[] { path }, out open) == path && open);
+            var command = Desktop.ExcelCommand(@"C:\Office\EXCEL.EXE", path);
+            Check(!command.UseShellExecute && command.Arguments == "\"" + path + "\"" &&
+                command.WorkingDirectory == @"C:\Office");
+            using (var client = new Launcher(path)) client.Run(path, this, true);
+            Check(Launcher.Selection(new[] { "--edit", path }, out open) == path && !open);
+            using (var client = new Launcher(path))
+            {
+                try { client.Run(path, this); throw new Exception("accepted unstamped edit"); }
+                catch (IOException e) { Check(e.Message.Contains("날짜")); }
+            }
+        }
+        Check(opens == 3);
+        foreach (string name in new[] { "test.csv", "~$test.xlsx", @".xllock\staging\test.xlsb" })
+        {
+            try { Launcher.Selection(new[] { Path.Combine(dir, name) }, out open); throw new Exception("accepted invalid file"); }
+            catch (ArgumentException) { }
+        }
+        mode = "ambiguous";
+        File.WriteAllText(latest, "v1");
+        using (var client = new Launcher(selected))
+        {
+            try { client.Run(selected, this, true); throw new Exception("accepted duplicate"); }
+            catch (IOException e) { Check(e.Message.Contains("기준")); }
+        }
+        File.WriteAllText(latest, "v2");
+    }
+
+    [STAThread]
+    static int Main()
+    {
+        try
+        {
+            var test = new UiTests();
+            var close = new ExcelSession.CloseState { Closing = true };
+            close.StillOpen(test);
+            Check(close.Confirm());
+            test.Ready = true;
+            close.StillOpen(test);
+            try { close.Confirm(); throw new Exception("accepted cancelled close"); }
+            catch (IOException) { }
+            close.Closing = close.UncertainSave = true;
+            try { close.Confirm(); throw new Exception("accepted uncertain save"); }
+            catch (IOException) { }
+            var turn = new Launcher.Turn { holder = new Launcher.Holder {
+                label = "A", message = "예상 매출 수정", startedAt = "2026-12-15T01:00:30.1234567Z" } };
+            string caption = Desktop.Description(turn, DateTimeOffset.Parse("2026-12-15T01:02:35Z"));
+            Check(caption.Contains("예상 매출 수정") && caption.Contains("2분 4초"));
+            using (var form = Desktop.Panel("대기",caption)) Check(form.Controls["detail"].Text.Contains(turn.holder.message));
+            foreach (bool readOnly in new[] { true, false })
+            {
+                test.mode = "normal";
+                test.AutomationSecurity = 1;
+                Check(ExcelSession.OpenChecked(test,test,test.latest,readOnly) == test);
+                Check(test.ReadOnly == readOnly && test.AutomationSecurity == 1);
+                test.FullName = "saved-as";
+                Check(ExcelSession.Find(test,test) == "saved-as" && ExcelSession.Find(test,new object()) == null);
+                test.mode = "mismatch";
+                try { ExcelSession.OpenChecked(test,test,test.latest,readOnly); throw new Exception("accepted wrong mode"); }
+                catch (IOException) { Check(test.AutomationSecurity == 1); }
+            }
+            test.Routes();
+            foreach (var action in new[] { "noSave", "unavailable", "cancel", "read", "saveAs",
+                    "current", "oldRead", "oldEdit", "oldCancel", "busyRead", "wait" })
+                test.Exercise(action);
+            Console.WriteLine("Launcher, Korean UI, Excel mode, Save As, cancellation and handoff checks passed.");
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 1; }
+    }
+}

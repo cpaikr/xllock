@@ -774,15 +774,21 @@ fn status_lists_no_leftovers_while_the_lock_holder_is_unknown() {
 }
 
 #[test]
-fn a_version_saved_meanwhile_that_is_newer_than_the_output_is_noted() {
-    let w = Work::new();
-    let series = w.file("Lead_261201_0900.xlsx", "v1");
-    // The person saves a later-stamped version while the child runs.
-    let theirs = w.arg("Lead_991231_0000.xlsx");
-    let r = run(&["--series", series.to_str().unwrap()], &[&format!("append={theirs}|person"), "copy-base=+a"]);
-    r.ok();
-    assert_eq!(r.json["warnings"][0]["code"], "newer_version_exists", "{}", r.json);
+fn intervening_versions_either_side_of_the_output_block_publication() {
+    for other in ["Lead_991231_0000.xlsx", "Lead_261201_0901.xlsx"] {
+        let w = Work::new();
+        let series = w.file("Lead_261201_0900.xlsx", "v1");
+        let theirs = w.arg(other);
+        let r = run(&["--series", series.to_str().unwrap()], &[&format!("append={theirs}|person"), "copy-base=+a"]);
+        let d = &r.error("publish_failed")["details"];
+        assert_eq!(std::fs::read(d["staged"].as_str().unwrap()).unwrap(), b"v1+a");
+        assert!(d["conflict"].is_string());
+        assert_eq!(w.files().len(), 2);
+    }
 }
+
+#[path = "manual/mod.rs"]
+mod manual;
 
 #[test]
 fn a_wait_too_long_to_represent_means_no_deadline() {

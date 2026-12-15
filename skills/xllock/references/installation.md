@@ -18,6 +18,12 @@ When the user has authorized installation or an update, do it yourself with
 the guide's commands. Keep the archive, `SHA256SUMS`, and installer from the
 same release; the installer accepts only its own release's archive.
 
+The optional Windows Explorer launcher is a separate checksummed asset.
+Only the installer's explicit `-Explorer` option installs or updates it.
+Follow the guide for authorized setup or removal. Windows users choose
+their own defaults. The launcher needs a compatible CLI beside it and
+updated agents on PATH.
+
 To update an installed xllock, run `xllock upgrade --check`; when
 `result.updateAvailable` is true and the user has authorized the update, run
 `xllock upgrade`. It is the only xllock command that uses the network.

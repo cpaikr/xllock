@@ -18,7 +18,8 @@ later. You never choose the output name; read it from
 
 `xllock status --series <path>` changes nothing and holds the lock only for
 an instant. Its `result` has `members` (oldest to newest), `base` (the
-newest), `lock` (`held`, and `holder` while held), `openElsewhere`,
+newest), `baseSha256` (null when unreadable), `manualRequested` (waiting
+or editing), `lock` (`held`, and `holder` while held), `openElsewhere`,
 `ambiguousLatest`, `staged` (outputs left by failed runs), and the last 10
 `ledger` entries. It fails only with `no_series`, `invalid_invocation`, or
 `io_error`.
@@ -27,6 +28,7 @@ newest), `lock` (`held`, and `holder` while held), `openElsewhere`,
 
 ```text
 xllock run --series <path> --message <text> [--expect-base <file>]
+           [--expect-base-sha256 <hex>]
            [--wait <seconds>] [--holder <label>] [--base <file>]
            -- <command> [args...]
 ```
@@ -39,6 +41,8 @@ xllock run --series <path> --message <text> [--expect-base <file>]
 - `--expect-base`: the file name or path you planned against, compared by
   file name ignoring case. Without it, a version saved after your read
   becomes the base silently.
+- `--expect-base-sha256` requires `--expect-base` and checks the planned
+  bytes under lock. A name alone misses in-place saves.
 - `--holder`: shown to others while you hold the lock, and kept in the
   ledger.
 - `--base`: only to settle `ambiguous_latest` with the version the person
@@ -48,7 +52,8 @@ xllock run --series <path> --message <text> [--expect-base <file>]
 In order, xllock locks, resolves base and output, checks `--expect-base`,
 refuses open members, refuses an ambiguous latest, runs the command, waits
 until nothing the command started is running, checks that the base's
-SHA-256 did not change, and moves the staged file into the series. A refusal
+SHA-256 did not change, rechecks open members and series membership,
+and moves the staged file into the series. A refusal
 before the command runs publishes nothing and may record a refusal.
 
 On `base_moved`, `error.details.publications` lists known published
@@ -68,9 +73,9 @@ A success can carry `warnings[]`; pass them on.
 
 - `unrecorded_newest`: the newest version was saved outside xllock, usually
   by the person. Normal; the run carried on from it.
-- `newer_version_exists`: a newer version appeared while the command ran,
-  usually the person saving. Your output is published but is not the newest;
-  tell the user the two versions may need reconciling.
+- `unchanged_output`: the staged file equals the base. Nothing published.
+- `newer_version_exists`: another file appeared around the final move.
+  Your output was published. Tell the user and compare before continuing.
 - `ledger_not_written`: the output is published but the run was not
   recorded.
 - `staged_not_listed` (`status` only): the lock is held but its holder
@@ -139,8 +144,13 @@ script with a file library, anything that reads `XLLOCK_BASE` and writes
 ## Limits
 
 - The lock is advisory: a writer that does not call xllock is not stopped.
-- The person is not a lock holder. They can save while your command runs;
-  `newer_version_exists` or `unrecorded_newest` is how that shows.
+- Explorer's **xllock으로 편집** lets the current writer finish and takes
+  priority over queued writers. Ctrl+S and close publishes the saved edit.
+  Save As can create a separate file or change bytes under the same name.
+  After waiting, reread and replan. A finished agent is never restarted.
+  Double-click joins this queue only for stamped files with xllock as the
+  default handler. A final publication refusal
+  leaves the staged file for comparison. Audit sees names only.
 - A workbook opened read-only in Excel is not detected, by design.
 - One machine only; a folder shared between machines or synced by OneDrive
   is not covered.

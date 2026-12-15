@@ -8,16 +8,20 @@ as two writers start from the same version. `xllock run` gives one writer at a
 time the newest version and a place to save the next one, and refuses to
 start while the person has the workbook open in Excel.
 
-It never parses, modifies, or deletes a workbook. The command it runs does
+The CLI never parses, modifies, or deletes a workbook. The command it runs does
 the editing, with Excel or a file library; xllock moves the finished file
 into place under the next version's name.
 
-**From 0.2.0 (unreleased)**, every `xllock run` requires a one-line
+**From 0.2.0**, every `xllock run` requires a one-line
 `--message` describing the intended edit. Add it to existing scripts
 when upgrading. Keep client names and sensitive figures out of messages.
 
 ```powershell
-xllock run --series Lead_261210_1600.xlsx --expect-base Lead_261210_1600.xlsx `
+$file = 'Lead_261210_1600.xlsx'
+$s = (xllock status --series $file | ConvertFrom-Json).result
+# Read and plan from $s.base with these bytes before running the edit.
+xllock run --series $file --expect-base $s.base `
+  --expect-base-sha256 $s.baseSha256 `
   --holder "session A" --message "Update WACC inputs and sensitivity tables" `
   -- pwsh -File .\edit.ps1
 ```
@@ -27,38 +31,119 @@ The ledger retains it with the outcome. On `base_moved`, review
 `error.details.publications` for intervening writers' plans and check
 the new base before retrying. The lock still covers the whole series.
 
-A version saved without `xllock run` is still noticed. `xllock audit` lists,
-for every series under a folder that xllock has written to, the versions
-saved outside it, by name only. `xllock hook` is the same check built for a
+`xllock audit` lists newer versions saved outside xllock, by name only,
+for each managed series under a folder. `xllock hook` is the same check for a
 hook that runs after every shell command in an agent session: it prints
 nothing when all is well and reports each new stray version once, on
 stderr with exit status 2, so the session that saved it can redo the write.
 
-Status: `xllock run` and `xllock status` are implemented for Windows x64
-(milestone M1), `xllock audit` and `xllock hook` are new in 0.1.2, and
-`xllock upgrade` replaces an installation with a newer release. The agent skill is in [skills/xllock](skills/xllock), and the
-current release is v0.1.2 ([Install](#install)).
+Windows x64 **0.2.1** adds [Explorer editing](#edit-from-explorer),
+manual priority, a final publication check and same-name edit detection.
+Use the matching [agent skill](skills/xllock) and update **all** writers.
+Older versions cannot yield to a waiting person.
+[Install](#install) downloads the latest published CLI.
 `xllock --help` is the command reference. [PLAN.md](PLAN.md) owns the decisions,
 milestones, and next action. [ARCHITECTURE.md](ARCHITECTURE.md) describes
 the design as built.
+
+## Edit from Explorer
+
+Use desktop Excel and a trusted local folder. [Install](#install) with
+`-Explorer` in a stable path without a `%`, then double-click
+**xllock-explorer.exe**. Choose either or both settings and click **적용**.
+No terminal or administrator rights are needed for everyday editing.
+
+- **탐색기에 ‘xllock으로 편집’ 추가** adds a right-click command for
+  .xlsx, .xlsm and .xlsb (Windows 11 may put it under **Show more options**).
+  Select any stamped version to edit the latest. The menu alone leaves
+  double-click unchanged. It rejects unstamped files.
+- **Windows 기본 앱 목록에 xllock 등록** makes xllock available in
+  [Windows Default Apps](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-apps-settings).
+  Click **Windows 기본 앱 열기** and choose xllock for each desired extension.
+  This applies to every file with that extension for your Windows account.
+  Double-clicking an unstamped local workbook opens it normally in Excel
+  without locking or versioning. For an older stamped file, choose
+  **최신본 편집** or **선택한 파일 읽기 전용** to inspect that exact version.
+  The launcher rejects network paths, owner files and internal staging
+  paths. Keep Excel as the default if you need to open network files.
+
+To remove either option, reopen the launcher, clear the box and apply.
+Switch any defaults back to Excel in Windows first. Remove both options
+before moving or deleting the launcher.
+
+1. The launcher shows the selection, the resolved latest and the working
+   name. It refuses ambiguous edits.
+2. If a writer is active, **편집 대기** (Enter) lets it finish, then opens
+   the latest automatically ahead of other participating writers.
+   **읽기 전용 열기** releases the request and opens a read-only view of
+   the current disk version. For double-click, the read-only choice opens
+   the exact selection. Either view can go out of date. **취소** or closing
+   the waiting dialog releases the request. A duplicate request is refused.
+3. Edit in the new desktop Excel instance. **Save with Ctrl+S and close
+   that workbook**. You are editing a private copy under
+   `.xllock/staging/`. Closing publishes your last saved bytes as a new
+   timestamped version. No save means no new version. Closing without
+   saving further edits keeps the last save. Leave the launcher running.
+   A changed file saved with **Save As** belongs at the chosen destination.
+   It becomes the next base only if it is the newest eligible series member.
+   Never overwrite an existing version. Use Ctrl+S for normal handoff.
+
+For stamped files the launcher disables automatic link updates and requests
+macro disabling on open. Excel 4.0 macros may still prompt.
+Workbooks relying on relative paths, links, macros or a particular filename
+need special care because the working folder and name change. Use one
+machine and local storage. Cloud sync and shared folders are unsupported.
+
+If publication fails, **keep the working copy**. Use its reported path or
+`status`'s `staged` list, compare it with the latest version and decide
+which edits to carry forward. For safety, the launcher also leaves
+unpublished copies after a failed launch, Save As or closing without
+changes. A staged path alone does not mean edits were saved.
+After a crash, save any surviving Excel
+window's work separately and compare it before continuing. No automatic
+merge or recovery publication occurs. Releasing a lock lets active agents
+retry. It cannot restart a finished session.
+
+Opening directly in Excel bypasses the queue, including double-click
+when Excel is the default. Before publishing, xllock blocks
+on open members, a changed base or unexpected series changes. A detected
+conflict returns `base_modified` or `publish_failed` with the saved path.
+Advisory locking cannot prevent an outside save after the final check.
+Name-only audit cannot detect an in-place save. Agents must reread after
+waiting, even if the filename is unchanged, and replan against those bytes.
 
 ## Install
 
 Windows x64 only. Releases are on the
 [GitHub Releases](https://github.com/cpaikr/xllock/releases) page and need no
 login or Excel. Each holds `xllock-<version>-win32-x64.tar.gz` (`xllock.exe`
-and `LICENSE.md`), `SHA256SUMS`, `install.ps1`, and `release-manifest.json`.
+and `LICENSE.md`), `SHA256SUMS`, `install.ps1`, `xllock-explorer.exe` and
+`release-manifest.json`.
 In PowerShell, in an empty folder:
 
 ```powershell
 $base = "https://github.com/cpaikr/xllock/releases/latest/download"
-$version = (Invoke-RestMethod "$base/release-manifest.json" -UseBasicParsing).version
+$manifest = Invoke-RestMethod "$base/release-manifest.json" -UseBasicParsing
+$version = $manifest.version
 $archive = "xllock-$version-win32-x64.tar.gz"
 foreach ($name in $archive, "SHA256SUMS", "install.ps1") {
   Invoke-WebRequest "$base/$name" -OutFile $name -UseBasicParsing
 }
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 `
   -Archive ".\$archive" -Checksums ".\SHA256SUMS"
+```
+
+To include or refresh Explorer support, run these additional commands
+from the same folder after closing manual edits. The installer verifies
+the separate launcher checksum and installs it beside the CLI. It leaves
+Windows settings unchanged. Open the launcher to [configure it](#edit-from-explorer).
+
+```powershell
+$release = "https://github.com/cpaikr/xllock/releases/download/v$version"
+Invoke-WebRequest "$release/xllock-explorer.exe" `
+  -OutFile xllock-explorer.exe -UseBasicParsing
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 `
+  -Archive ".\$archive" -Checksums ".\SHA256SUMS" -Explorer
 ```
 
 The installer is unsigned, so it is started with `-ExecutionPolicy Bypass`
@@ -100,13 +185,19 @@ it first:
 ```powershell
 $verify = "https://raw.githubusercontent.com/cpaikr/xllock/main/scripts/verify-windows-install.ps1"
 Invoke-WebRequest $verify -OutFile verify-windows-install.ps1 -UseBasicParsing
-powershell -NoProfile -ExecutionPolicy Bypass -File .\verify-windows-install.ps1 `
-  -ExpectedVersion $version
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File .\verify-windows-install.ps1 -ExpectedVersion $version
 ```
 
 Release binaries are not code-signed.
 
 ## Upgrade
+
+`xllock upgrade` manages only `xllock.exe` and its receipt.
+To update both programs, use the [installer](#install) with `-Explorer`
+at the existing path. This preserves the menu and Default Apps registration.
+Check `xllock --version` from each agent's environment. A launcher paired
+with a newer CLI cannot change an older executable found on an agent's PATH.
 
 ```powershell
 xllock upgrade --check

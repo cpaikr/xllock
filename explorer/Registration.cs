@@ -1,0 +1,256 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+using Values = System.Collections.Generic.Dictionary<string, string>;
+
+internal static class Registration
+{
+    const string App = "xllock";
+    const string ProgId = "xllock.Workbook";
+    const string Registered = @"Software\RegisteredApplications";
+    const string Capabilities = @"Software\xllock\Capabilities";
+    static readonly string[] Extensions = { ".xlsx", ".xlsm", ".xlsb" };
+
+    internal interface IKeys
+    {
+        Values Read(string path, string only);
+        void Set(string path, string name, string value);
+        void Delete(string path, string only);
+        bool IsDefault(string extension);
+    }
+
+    internal static bool IsOurHandler(string id)
+    {
+        return String.Equals(id, ProgId, StringComparison.OrdinalIgnoreCase) ||
+               String.Equals(id, @"Applications\xllock-explorer.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    sealed class UserKeys : IKeys
+    {
+        public Values Read(string path, string only)
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(path))
+            {
+                if (key == null) return null;
+                // RegisteredApplications is shared. Only inspect our own value.
+                var names = key.GetValueNames();
+                if (only != null)
+                {
+                    names = names.Where(n => String.Equals(n, only, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (names.Length == 0) return null;
+                }
+                else if (key.GetSubKeyNames().Any(n => !OwnedChildren.Contains(path + "\\" + n)))
+                    throw Conflict(path);
+                if (names.Any(n => key.GetValueKind(n) != RegistryValueKind.String)) throw Conflict(path);
+                return names.ToDictionary(n => n, n => (string)key.GetValue(n));
+            }
+        }
+
+        public void Set(string path, string name, string value)
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(path))
+                key.SetValue(name, value, RegistryValueKind.String);
+        }
+
+        public void Delete(string path, string only)
+        {
+            if (only != null)
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(path, true)) key.DeleteValue(only);
+            }
+            else Registry.CurrentUser.DeleteSubKey(path);
+        }
+
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+        static extern int AssocQueryString(uint flags, uint query, string association, string extra,
+            StringBuilder result, ref uint size);
+
+        public bool IsDefault(string extension)
+        {
+            string path = @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\" + extension + @"\UserChoice";
+            using (var key = Registry.CurrentUser.OpenSubKey(path))
+                if (key != null && IsOurHandler(key.GetValue("ProgId") as string))
+                    return true;
+            var result = new StringBuilder(1024);
+            uint size = (uint)result.Capacity;
+            int hr = AssocQueryString(0, 20, extension, null, result, ref size); // ASSOCSTR_PROGID
+            if (hr == unchecked((int)0x80070483)) return false; // ERROR_NO_ASSOCIATION
+            if (hr != 0) throw new IOException(extension + " 기본 앱을 확인할 수 없어 등록을 유지합니다.");
+            return IsOurHandler(result.ToString());
+        }
+    }
+
+    static Exception Conflict(string path)
+    {
+        return new InvalidOperationException("다른 설치본이나 기존 설정과 충돌합니다. 설정을 확인해 주세요.\n" + path);
+    }
+
+    sealed class Entry
+    {
+        internal readonly string Path;
+        readonly Values Data;
+        readonly string only;
+
+        internal Entry(string path, Values data)
+        {
+            Path = path;
+            Data = data;
+            only = path == Registered ? App : null;
+        }
+
+        internal bool Exists(IKeys keys)
+        {
+            var current = keys.Read(Path, only);
+            if (current == null) return false;
+            if (current.Count != Data.Count || current.Except(Data).Any()) throw Conflict(Path);
+            return true;
+        }
+
+        internal void Add(IKeys keys, Stack<Action> undo)
+        {
+            if (keys.Read(Path, only) != null) throw Conflict(Path);
+            if (undo != null) undo.Push(() => {
+                var current = keys.Read(Path, only);
+                if (current == null) return;
+                if (current.Except(Data).Any()) throw Conflict(Path);
+                keys.Delete(Path, only);
+            });
+            foreach (var pair in Data) keys.Set(Path, pair.Key, pair.Value);
+        }
+
+        internal void Remove(IKeys keys, Stack<Action> undo)
+        {
+            if (!Exists(keys)) throw Conflict(Path);
+            keys.Delete(Path, only);
+            undo.Push(() => Add(keys, null));
+        }
+    }
+
+    static Entry Command(string path, string launcher, string option)
+    {
+        return new Entry(path + @"\command", new Values { { "", "\"" + launcher + "\" " + option + " \"%1\"" } });
+    }
+
+    static IEnumerable<Entry> Menu(string launcher)
+    {
+        foreach (var ext in Extensions)
+        {
+            string verb = @"Software\Classes\SystemFileAssociations\" + ext + @"\shell\xllock.edit";
+            yield return new Entry(verb, new Values {
+                { "MUIVerb", "xllock으로 편집" }, { "MultiSelectModel", "Single" }, { "NeverDefault", "" }
+            });
+            yield return Command(verb, launcher, "--edit");
+        }
+    }
+
+    static IEnumerable<Entry> Candidate(string launcher)
+    {
+        const string root = @"Software\Classes\" + ProgId;
+        yield return new Entry(root, new Values { { "", "Excel 통합 문서" }, { "Launcher", launcher } });
+        yield return new Entry(root + @"\shell", new Values { { "", "open" } });
+        yield return new Entry(root + @"\shell\open", new Values { { "MultiSelectModel", "Document" } });
+        yield return Command(root + @"\shell\open", launcher, "--open");
+        yield return new Entry(Capabilities, new Values {
+            { "ApplicationName", App }, { "ApplicationDescription", "Excel 통합 문서의 버전을 확인하고 편집합니다." },
+            { "ApplicationIcon", "\"" + launcher + "\",0" }
+        });
+        yield return new Entry(Capabilities + @"\FileAssociations", Extensions.ToDictionary(e => e, e => ProgId));
+        yield return new Entry(Registered, new Values { { App, Capabilities } });
+    }
+
+    static readonly HashSet<string> OwnedChildren = new HashSet<string>(
+        Menu("").Concat(Candidate("")).Select(entry => entry.Path));
+
+    static CheckState State(IKeys keys, IEnumerable<Entry> entries)
+    {
+        var states = entries.Select(e => e.Exists(keys)).Distinct().ToArray();
+        if (states.Length > 1) return CheckState.Indeterminate;
+        return states[0] ? CheckState.Checked : CheckState.Unchecked;
+    }
+
+    internal static void Apply(IKeys keys, string launcher, bool? menu, bool? candidate)
+    {
+        if (launcher.Contains("%"))
+            throw new InvalidOperationException("실행기를 % 문자가 없는 폴더에 두세요.");
+        // Validate all touched keys before writing. Remove children before
+        // parents, and the shared advertisement before the ProgID.
+        var actions = new List<Action<Stack<Action>>>();
+        Action<IEnumerable<Entry>, bool?> plan = (entries, enabled) => {
+            if (!enabled.HasValue) return;
+            foreach (var entry in enabled.Value ? entries : entries.Reverse())
+            {
+                if (entry.Exists(keys) == enabled.Value) continue;
+                if (enabled.Value) actions.Add(undo => entry.Add(keys, undo));
+                else actions.Add(undo => entry.Remove(keys, undo));
+            }
+        };
+        plan(Menu(launcher), menu);
+        plan(Candidate(launcher), candidate);
+        if (candidate == false)
+        {
+            var defaults = Extensions.Where(keys.IsDefault).ToArray();
+            if (defaults.Length > 0)
+                throw new InvalidOperationException("Windows 기본 앱에서 " + String.Join(", ", defaults) +
+                    "의 기본 앱을 Excel 등으로 변경한 뒤 등록을 해제하세요.");
+        }
+        var rollback = new Stack<Action>();
+        try { foreach (var change in actions) change(rollback); }
+        catch (Exception error)
+        {
+            var errors = new List<Exception> { error };
+            while (rollback.Count != 0)
+            {
+                try { rollback.Pop()(); }
+                catch (Exception failure) { errors.Add(failure); }
+            }
+            if (errors.Count != 1)
+                throw new AggregateException("설정을 모두 복원하지 못했습니다. 레지스트리 설정을 확인해 주세요.", errors);
+            throw;
+        }
+    }
+
+    internal static void CheckCli(string directory)
+    {
+        var start = new ProcessStartInfo(Path.Combine(directory, "xllock.exe"), "manual --help") {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        if (File.Exists(start.FileName))
+        {
+            using (var process = Process.Start(start))
+            {
+                var help = process.StandardOutput.ReadToEndAsync();
+                process.StandardError.ReadToEndAsync();
+                if (process.WaitForExit(10000) && process.ExitCode == 0 && help.Result.Contains("--series")) return;
+            }
+        }
+        throw new InvalidOperationException("수동 편집을 지원하는 xllock.exe를 실행기와 같은 폴더에 두세요.");
+    }
+
+    [DllImport("shell32.dll")]
+    static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+
+    internal static void Configure()
+    {
+        bool created;
+        using (var mutex = new Mutex(false, @"Local\xllock.explorer.configure", out created))
+        {
+            if (!created) throw new InvalidOperationException("다른 창에서 설정을 변경하고 있습니다.");
+            var keys = new UserKeys();
+            var path = Application.ExecutablePath;
+            using (var dialog = new Settings(State(keys, Menu(path)), State(keys, Candidate(path)), (menu, candidate) => {
+                if (menu == true || candidate == true) CheckCli(Application.StartupPath);
+                Apply(keys, path, menu, candidate);
+                SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED
+            }))
+                dialog.ShowDialog();
+        }
+    }
+}

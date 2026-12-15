@@ -4,11 +4,15 @@
 
 - This repository owns the `xllock` CLI, which lets one writer at a time save
   the next version of a timestamp-versioned Excel workbook, and the `xllock`
-  agent skill that drives it.
-- xllock never starts Excel, never uses COM, and never parses, modifies, or
-  deletes a workbook. `run` and `status` list files, hash them, hold a lock,
-  run a child command, and write only under `.xllock/`, never touching the
-  network. The one exception there is moving the child's finished output
+  agent skill that drives it. The optional companion in `explorer/` owns
+  per-user Explorer settings, the GUI, copying to staging and opening a fresh
+  Excel instance. Windows owns default choices. Never attach to or terminate
+  an existing Excel instance.
+- The CLI never starts Excel, never uses COM, and never parses, modifies, or
+  deletes a workbook. `run`, `manual` and `status` list files, hash them,
+  hold a lock and write only under `.xllock/`, never touching the
+  network. Only `run` spawns an editing child. The one exception to the
+  write boundary is moving the child's or launcher's finished output
   from `.xllock/staging/` into the series folder, never over an existing
   file.
 - `audit` and `hook` only list folders and read ledgers: they never open
@@ -50,7 +54,8 @@
   `XLLOCK_FIXTURE_*` variables.
 - Before pushing, run `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings`, and `cargo test`. CI runs the
-  same three on Windows only, for the owner's pull requests and pushes to
+  same three plus the offline Explorer build and tests on Windows only,
+  for the owner's pull requests and pushes to
   `main`; the workspace does not build on other systems.
 
 ## Temporary artifacts

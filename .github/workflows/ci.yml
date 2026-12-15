@@ -60,3 +60,9 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
+      - name: Build Explorer and test the launcher without Excel or registration
+        shell: pwsh
+        run: |
+          ./scripts/build-explorer.ps1 -OutputPath .tmp/ci/xllock-explorer.exe
+          ./scripts/test-registration.ps1 -BinDirectory target/debug
+          ./explorer/tests/test-ui.ps1 -BinDirectory target/debug

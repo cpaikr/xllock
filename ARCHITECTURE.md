@@ -1,7 +1,8 @@
 # Architecture
 
-**Status: all five commands shipped in v0.1.2. Required edit messages
-are implemented for v0.2.0 (unreleased).** [PLAN.md](PLAN.md) tracks
+**Status: v0.2.1 adds Explorer editing and publication
+guards to the five existing commands and v0.2.0 edit messages.**
+[PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
 Windows and Excel were observed in the M0 spike (results in PLAN.md) except
@@ -10,9 +11,9 @@ those marked *unverified*.
 ## Boundaries
 
 ```text
-skills/xllock ──(xllock …; JSON on stdout)──► crates/xllock-cli ──► crates/xllock
-  (M2) when to call, what to do                process contract      series, lock,
-  with each refusal                            child process         ledger rules
+skills/xllock ────── CLI / JSON ───────► crates/xllock-cli ──► crates/xllock
+explorer/ ────────── manual / pipes ───► process contract      series, lock,
+  Windows GUI and Excel                  child process         ledger rules
 ```
 
 - [`crates/xllock`](crates/xllock/src/lib.rs) owns the rules and starts no
@@ -48,15 +49,14 @@ skills/xllock ──(xllock …; JSON on stdout)──► crates/xllock-cli ─�
   kept out of the rule crate: the only network access, and the only process
   xllock starts besides the child (the downloaded executable's `--version`).
 
-Excel is outside all of them. xllock never starts Excel, never talks COM,
-and never parses a workbook. It reads a workbook's bytes only to hash them,
-and the one thing it does to a workbook file is move the child's finished
+The Rust CLI never starts Excel, calls COM or parses a workbook.
+It reads bytes only for hashing and copy detection. It moves finished
 output from the staging folder into the series folder. The child command
 edits the workbook however it likes (a hidden Excel instance, openpyxl,
 anything).
 
-The network is outside `run`, `status`, `audit`, and `hook`: none makes a
-request or checks for releases. Only `xllock upgrade` contacts `github.com`,
+`run`, `manual`, `status`, `audit` and `hook` never make a network
+request or check for releases. Only `xllock upgrade` contacts `github.com`,
 and it changes only xllock's own installation folder, never a workbook or
 `.xllock/`. `audit` writes nothing; `hook` writes one small cache file per
 root folder under the system temp folder and nothing else.
@@ -87,12 +87,88 @@ root folder under the system temp folder and nothing else.
   local start time to the millisecond and xllock's pid. It is on the same
   volume as the series, so publishing is a move, and it is not a series
   member, so a half-written file is never anyone's base.
-- **Holder.** Whoever runs `xllock run` for the series. One at a time.
+- **Holder.** The admitted writer, either `run` or `manual`. One at a time.
+
+## Explorer and `xllock manual`
+
+The separate [launcher](explorer/Launcher.cs) is a Windows GUI built with
+the desktop .NET Framework compiler. With no arguments it opens
+[settings](explorer/Settings.cs). Each Windows user can independently
+register three single-selection, non-default verbs under
+`HKCU\Software\Classes\SystemFileAssociations\.<ext>\shell\xllock.edit`.
+The other option registers `xllock.Workbook` with a quoted open command,
+`Software\xllock\Capabilities` and one named value in
+`Software\RegisteredApplications`, all under HKCU. Windows owns the
+[default choice](https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/default-apps-platform).
+The launcher opens Settings on request. It checks for active defaults
+before unregistering and never writes UserChoice.
+[Registration](explorer/Registration.cs) checks exact values and ownership
+across all keys before writing, quotes both the executable and `%1`, and
+undoes failed changes in reverse order. An interrupted update can leave
+partial keys. Foreign or incomplete pairs require inspection. No setting
+changes on build, CLI install, upgrade, `--check` or normal launch.
+
+The menu uses `--edit <path>`. Default Apps uses `--open <path>` and
+Open With can pass a bare path. Both open forms require an existing
+local selection. Only for `no_series` with reason `not_stamped`, these
+forms forward it directly to the machine's registered Excel executable
+(App Paths), avoiding shell recursion. The explicit menu rejects it.
+Real Explorer routing and the Windows Settings link remain unverified.
+
+The launcher starts its sibling CLI without a console or
+child job. [manual.rs](crates/xllock-cli/src/manual.rs) speaks a private
+UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
+
+1. Reserve `.xllock/<key>.manual` with a process-lifetime file lock. A
+   duplicate fails with `locked`. Every `run` attempt takes the writer
+   lock and tests the reservation under it. A successful test admits
+   that writer. If reserved, release the writer lock before sleeping.
+   A request registered after admission lets the writer finish. Waiting
+   AI processes never retain a place ahead of a registered person.
+2. If busy, send a JSON line on stderr with `event: busy` and the holder
+   record or open filename. The Korean dialog defaults to `wait` on stdin.
+   A channel waits for cancellation or a 250 ms retry timer. `read` drops
+   the reservation and returns the current disk path after a status check.
+   EOF or cancel abandons the request, including during handoff. No stale
+   file contents or deadlines decide ownership.
+3. Under the writer lock, repeat resolution, probes and ambiguity checks.
+   Send `event: edit` with absolute `base`, `staged`, `output` and base
+   `sha256`. Keep both locks from selection through publication. The
+   launcher copies to a new staging path, verifies the digest, then opens
+   the copy. Double-click on an older version offers a choice before the
+   copy unless the user already chose to wait. Read-only via double-click
+   cancels the request and opens the exact selection. Via the menu it
+   opens the resolved disk version instead.
+4. [ExcelSession](explorer/ExcelSession.cs) creates a new COM application,
+   rejecting existing PIDs, visible or user-controlled applications and
+   populated instances. It requests disabled macros, no external link
+   update, no availability notification and the exact read-only mode.
+   It verifies full path and mode before making Excel visible. See
+   [Workbooks.Open](https://learn.microsoft.com/en-us/office/vba/api/excel.workbooks.open)
+   and [AutomationSecurity](https://learn.microsoft.com/en-us/office/vba/api/excel.application.automationsecurity)
+   for the Excel 4.0 macro exception. Never quit or kill this process.
+5. Track the workbook's COM identity across saves. AfterSave captures
+   Save As even before the next poll. BeforeClose alone cannot prove
+   closure because it can be cancelled. Require closure evidence as well
+   (two collection absences, exit or sustained disconnection). Busy calls
+   and transient file-handle gaps do not release the request. A changed
+   destination stays where the person saved it. It joins the series only
+   by the normal filename rule. The launcher cancels publication of the
+   intermediate copy. It also cancels unchanged copies. Unpublished
+   staging files remain recoverable, including unchanged copies.
+6. For a saved edit, `closed` on stdin runs the same publication checks
+   and ledger path as a successful child. The holder is Explorer and
+   `childMs` measures the interactive turn. The result has the run shape.
+   Other successful results are `state: cancelled` or `state: read` with
+   `path`. A lost launcher pipe releases the locks without publishing.
+   A killed broker cannot stop a surviving Excel, whose normal working
+   file is isolated from the series. Compare any surviving edits manually.
 
 ## `xllock run`
 
 ```text
 xllock run --series <path> --message <text> [--expect-base <file>]
+           [--expect-base-sha256 <hex>]
            [--wait <seconds>] [--holder <label>] [--base <file>]
            -- <command> [args…]
 ```
@@ -108,7 +184,8 @@ the child and every descendant start inside it and die with xllock. A
 `--base` that is not the file name or path of an existing member of the
 series is an invalid invocation (exit status 2). Then, in order:
 
-1. **Lock.** Take the series lock, retrying every 100 ms for up to `--wait`
+1. **Lock.** Take the series lock and check manual admission as above,
+   retrying every 100 ms for up to `--wait`
    seconds (default 10; a wait too long to represent has no deadline), then
    fail with `locked`, naming the holder from its
    record. The default is short because agent harnesses kill a shell command
@@ -130,7 +207,9 @@ series is an invalid invocation (exit status 2). Then, in order:
    If the expected member is missing, the resolved base is older or the
    ledger cannot be read, the list is empty. A child
    that computes its edit from `XLLOCK_BASE` at run time does not need the
-   flag.
+   flag. For an earlier read, also pass `--expect-base-sha256` with
+   `--expect-base`. A digest mismatch after hashing during preparation
+   returns `base_moved` with `bytesChanged: true` even on the same name.
 4. **Refuse while open.** Probe every member by opening it for read with no
    sharing; a sharing violation means another program holds it open, as
    Excel does a workbook open for editing. The probe's own handle gives
@@ -145,7 +224,7 @@ series is an invalid invocation (exit status 2). Then, in order:
    leading length byte, so names that are not ASCII are not reported.)
 5. **Refuse an ambiguous latest.** Without `--base`, if the newest member is
    byte-identical to an older member (only members of the same size whose
-   first 64 KiB match are hashed), it is a copy saved under a newer name. Fail with
+   first 64 KiB match are hashed), it is a copy. Fail with
    `ambiguous_latest` and list them; the caller asks the person and retries
    with `--base`.
 6. **Run the child** with `XLLOCK_BASE`, `XLLOCK_OUTPUT` (the staged output
@@ -164,7 +243,7 @@ series is an invalid invocation (exit status 2). Then, in order:
    staged output or the base, because a killed process leaves its job before
    its handles close. If a process the command started is still running at
    the deadline, xllock does not hash or publish the staged output: the run
-   fails with `publish_failed`, the staged file stays, and `details.stillRunning`
+   fails with `publish_failed`. The staged file stays. `details.stillRunning`
    lists the pids. They die when xllock exits. Launched with an inherited
    console, `CREATE_NO_WINDOW`, `DETACHED_PROCESS`, or `CREATE_NEW_CONSOLE`,
    with the test child, PowerShell 7, and `cmd` as children, xllock's job
@@ -176,16 +255,21 @@ series is an invalid invocation (exit status 2). Then, in order:
    changed); a base whose SHA-256 changed or that can no longer be read is
    `base_modified`; a child that exited zero without saving publishes
    nothing and succeeds; a staged output with a process the command started
-   still running is `publish_failed` without being hashed. Otherwise xllock hashes the staged output and moves
-   it to the output name with `renamore::rename_exclusive`, a same-volume
-   `MoveFileExW` without the replace flag. It fails if the name is taken and
-   while any program still has the staged file open; both, and a staged
-   file that cannot be read, are `publish_failed`. On success the empty run
-   folder is removed, and if a member newer than the output appeared while
-   the child ran (usually the person saving), the result carries a
-   `newer_version_exists` warning: the output is published but is not the
-   newest. In every other case the staged file stays where it is and the
-   error gives its path.
+   still running is `publish_failed` without being hashed. Otherwise hold
+   the staged file with delete sharing only while hashing and moving it.
+   Empty or unreadable output fails. An identical copy stays in staging
+   with `published: false` and `unchanged_output`. Hash the base through a
+   retained exclusive handle. When that fails, a readable unchanged base
+   still blocks publication. Hold all other members exclusively too,
+   checking their last-write times against preparation and listing the
+   series again. Sharing violations get a shared 200 ms retry budget to
+   allow short reads to finish. Changed membership, older saves detected
+   by timestamps and open handles cause `publish_failed` with a conflict
+   description. Keep the handles through `renamore::rename_exclusive`,
+   a same-volume `MoveFileExW` without replacement. After the move remove
+   the empty run folder. A post-move scan still warns with the existing
+   `newer_version_exists` code for unexpected additions in the final gap,
+   regardless of stamp. A failed move leaves the staged file in place.
 8. **Record and release.** Append the outcome to the ledger, remove the
    holder record, and release the lock. A ledger that cannot be written
    after a successful run is a `ledger_not_written` warning, not a failure.
@@ -275,9 +359,13 @@ and two harnesses would then not see the same lock.
 - The lock is advisory. A writer that does not call xllock is not stopped;
   the next run reports the version it left behind, and `hook` reports it
   after the next shell command in any session that runs the hook.
-- The person is not a lock holder. They can open or save a version while a
-  child runs; the open-elsewhere check narrows that window but cannot close
-  it, and the ledger warning is how the result shows up.
+- Direct Excel opens bypass manual reservation. Protective handles
+  cannot prevent creation under another name between enumeration and the
+  move, or a later open. A save preserving an older member's timestamp can
+  escape detection. Audit and hook compare filenames only. The protocol
+  coordinates cooperating writers on trusted local folders. It cannot
+  defend against deliberate file substitution or an old writer that
+  ignores the reservation.
 - A hidden Excel that the child starts over COM is launched by DCOM, not by
   the child, so xllock's Job Object does not contain it. The caller's script
   puts that Excel into a kill-on-close job of its own; the script is in
@@ -292,7 +380,8 @@ and two harnesses would then not see the same lock.
 ## `xllock status`
 
 `xllock status --series <path of any version>` reports the members and the
-newest, the lock (`held`, and the holder record while held), members open
+newest, its `baseSha256` (null when held unreadably), `manualRequested`
+(waiting or editing), the lock (`held` and the holder while held), members open
 elsewhere with their owners, the ambiguous-latest condition, staged outputs
 of this series (regular files only) left by runs other than one holding the
 lock before or after the staging scan, and the last 10 ledger entries. When
@@ -388,7 +477,8 @@ walk finds after an incomplete one (which may just not have reached it), is
 put in `baseline`: the first call that reads it remembers its unrecorded
 members without reporting them. After a complete walk a new folder is new
 to xllock and is reported. A folder that cannot be read keeps what it
-remembered and its place in `baseline`. A missing or corrupt cache starts over like a first call
+remembered and its place in `baseline`. A missing or corrupt cache starts
+over like a first call
 (remembering silently); a cache that exists but cannot be read now ends the
 call silently. If the cache cannot be written at all, every call is a first
 call and reports nothing.
@@ -407,7 +497,8 @@ save it to ignore it.
 
 `xllock upgrade --check` fetches `release-manifest.json` to report whether a
 newer stable release exists and whether it has a `win32-x64` archive; it
-downloads no archive and changes nothing. `xllock upgrade` installs that release over a receipt-managed
+downloads no archive and changes nothing. `xllock upgrade` installs that
+release over a receipt-managed
 installation. The design is darty's `upgrade`, reduced to one Windows
 target, with no cache and no automatic check: `run` and `status` never make
 a request, and no variable such as darty's `DARTY_NO_UPDATE_CHECK` exists,
@@ -478,8 +569,9 @@ The release asset contract, which `scripts/publish.ps1` builds into
 `target/publish/<version>/` and `upgrade` reads:
 `xllock-<version>-win32-x64.tar.gz` (`xllock.exe`, `LICENSE.md`),
 `install.ps1` (`scripts/install/install.ps1` with `@@VERSION@@` filled in),
-`SHA256SUMS` (`<sha256>  <name>` LF lines for the archive and
-`install.ps1`), and `release-manifest.json` (`version`, `tag`,
+the optional `xllock-explorer.exe` (managed separately),
+`SHA256SUMS` (`<sha256>  <name>` LF lines for all three assets),
+and `release-manifest.json` (`version`, `tag`,
 `sourceRevision`, `compiler`, and `targets`, one entry of `target`,
 `archive`, `sha256`, `runtimeCertified`).
 
@@ -505,13 +597,13 @@ stderr with exit status 2 when it reports.
   | Code | Meaning | `details` | What the caller does |
   | --- | --- | --- | --- |
   | `locked` | Another holder kept the lock past `--wait` | `waitedMs`, `holder` (record or null) | Retry later; report who holds it |
-  | `base_moved` | The base is not the `--expect-base` file | `expected`, `base`, `publications` | Check intervening intent, compare versions, replan, retry |
+  | `base_moved` | The base name or expected hash changed | `expected`, `base`, `publications`, optional `bytesChanged` | Check intervening intent, reread, replan, retry |
   | `open_elsewhere` | A member is open for editing in another program | `open` (`file`, `owner`) | Finish other work, then ask the person once to save and close it |
   | `ambiguous_latest` | Newest member duplicates an older one | `newest`, `duplicates` | Ask which is current; retry with `--base` |
   | `no_series` | Path names no stamped workbook series | `path`, `reason` (`not_stamped`, `no_members`, `no_later_stamp`) | Fix the path |
   | `child_failed` | The child exited non-zero or did not start | `exitCode` (null if not started), `staged`, `baseChanged` | Read the child's output; nothing was published |
   | `base_modified` | The base's bytes changed while the child ran | `base`, `sha256Before`, `sha256After`, `staged` | Nothing was published; tell the person, the base may need restoring |
-  | `publish_failed` | The staged output was not moved into the series | `staged`, `output`, `stillRunning` (pids, empty unless that was the cause) | The child left it open, the name was taken, or processes it started outlived the wait; close them and retry |
+  | `publish_failed` | The staged output was not moved into the series | `staged`, `output`, `stillRunning`, optional `conflict` | Keep staging, compare current work and replan |
   | `invalid_invocation` | Arguments do not parse, `--base` names no member, `audit --root` names no folder, or the series name is a reserved device name (exit 2) | `base`, `root`, or `name` | Fix the invocation |
   | `io_error` | The file system refused something xllock needs | `path` | Report it |
   | `internal_error` | A bug in xllock | none | Report it |
@@ -531,7 +623,8 @@ stderr with exit status 2 when it reports.
 - A successful `run` returns `series`, `runId`, `holder`, `message`, `base`
   (`file`, `path`, `sha256`), `output` (`file`, `path`, `published`,
   `sha256`), `child.exitCode`, and `waitedMs`. Warnings are
-  `unrecorded_newest`, `newer_version_exists`, and `ledger_not_written`. A
+  `unrecorded_newest`, `unchanged_output`, `newer_version_exists`,
+  and `ledger_not_written`. A
   failure always has `warnings: []`, as in `xldif`, so a warning found
   before a failing step is not reported.
 - A successful `audit` returns `root` and `series`; its one warning is
@@ -543,6 +636,6 @@ stderr with exit status 2 when it reports.
   the script holds so it cannot outlive the script. Opening the base
   read-only, saving to `XLLOCK_OUTPUT`, and closing the workbook before the
   script exits so the staged file can be moved.
-- Passing `--expect-base` whenever the edit was planned from an earlier read.
+- Passing both expectations for earlier reads and replanning after a wait.
 - Not attaching to the person's own Excel for a shared series.
 - Checks that depend on a workbook's content, such as a log sheet's row count.

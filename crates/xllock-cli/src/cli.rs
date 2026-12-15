@@ -12,7 +12,7 @@ Lead_261210_1600.xlsx and Lead_261210_2042.xlsx. Name it by any version.
 Typical flow:
   1. xllock status --series Lead_261210_1600.xlsx
   2. xllock run --series Lead_261210_1600.xlsx --expect-base Lead_261210_1600.xlsx
-       --message \"Update WACC inputs and sensitivity tables\" -- <command> [args...]
+       --expect-base-sha256 <baseSha256> --message \"Update WACC inputs\" -- <command> [args...]
 
 Saved outside xllock: xllock audit lists them; xllock hook is the check for
 a hook run after every shell command.
@@ -32,7 +32,8 @@ xllock never starts Excel and never parses, modifies, or deletes a workbook.
 Only xllock upgrade uses the network.";
 
 const RUN_AFTER: &str = "\
-In order: take the series lock (waiting up to --wait), pick the newest
+Yield to pending manual edits on every lock attempt. Take the series lock
+(waiting up to --wait), pick the newest
 version as the base, refuse if it is not --expect-base, refuse while any
 version is open for editing in another program, refuse if the newest is a
 byte-identical copy of an older one, then run the command with:
@@ -42,7 +43,8 @@ byte-identical copy of an older one, then run the command with:
   XLLOCK_SERIES_DIR  the series folder
 
 The command's stdout and stderr go to xllock's stderr. When it exits zero,
-the base is unchanged, and it saved XLLOCK_OUTPUT, xllock moves the file into
+the base is unchanged, the series is still closed and unchanged, and the
+command saved XLLOCK_OUTPUT, xllock moves the file into
 the series under the next version's name, never over an existing file.
 Otherwise nothing is published and a saved file stays in staging. The
 command and everything it starts are killed if xllock is killed.";
@@ -112,6 +114,10 @@ pub enum Command {
     /// Run a command that saves the next version, holding the series lock.
     #[command(after_help = RUN_AFTER)]
     Run(RunArgs),
+    /// Reserve a manual edit for the Explorer launcher over private pipes.
+    /// Waits for launcher input. Does not start Excel. Use the Explorer
+    /// menu for interactive editing.
+    Manual(StatusArgs),
     /// Report the series: versions, holder, open files, leftovers, ledger.
     Status(StatusArgs),
     /// List the managed series under a folder and versions saved outside
@@ -131,6 +137,7 @@ impl Command {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Run(_) => "run",
+            Self::Manual(_) => "manual",
             Self::Status(_) => "status",
             Self::Audit(_) => "audit",
             Self::Hook => "hook",
@@ -149,6 +156,11 @@ pub struct RunArgs {
     /// the newest version is another.
     #[arg(long, value_name = "FILE")]
     pub expect_base: Option<String>,
+
+    /// SHA-256 of the bytes you read (status baseSha256). Also detects
+    /// same-name saves. On `base_moved`, reread and replan before retrying.
+    #[arg(long, requires = "expect_base", value_name = "HEX")]
+    pub expect_base_sha256: Option<xllock::Digest>,
 
     /// Seconds to wait for another holder before failing with locked.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]

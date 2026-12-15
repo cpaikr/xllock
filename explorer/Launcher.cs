@@ -1,0 +1,253 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+// Only the companion owns Excel. The sibling CLI owns both locks and
+// publishes only after an explicit close acknowledgement.
+internal sealed class Launcher : IDisposable
+{
+    internal sealed class Holder
+    {
+        public string label { get; set; }
+        public string message { get; set; }
+        public string startedAt { get; set; }
+    }
+
+    internal sealed class Turn
+    {
+        public string @event { get; set; }
+        public Holder holder { get; set; }
+        public string open { get; set; }
+        public string @base { get; set; }
+        public string staged { get; set; }
+        public string output { get; set; }
+        public string sha256 { get; set; }
+    }
+
+    sealed class Failure
+    {
+        public string code { get; set; }
+        public string message { get; set; }
+        public Details details { get; set; }
+    }
+
+    sealed class Details { public string reason { get; set; } }
+
+    sealed class Result
+    {
+        public string state { get; set; }
+        public string path { get; set; }
+        public Publication output { get; set; }
+    }
+
+    sealed class Publication
+    {
+        public bool published { get; set; }
+    }
+
+    sealed class Envelope
+    {
+        public bool ok { get; set; }
+        public Result result { get; set; }
+        public Failure error { get; set; }
+        public Failure[] warnings { get; set; }
+    }
+
+    internal interface IDesktop
+    {
+        // null means cancel, "read" means release the reservation now.
+        string Choose(Turn busy, string exactRead, Func<Task<string>> wait);
+        string Older(string selected, string latest);
+        void Ordinary(string path);
+        string Open(string selected, string basis, string path, bool readOnly);
+        void Notify(string text);
+    }
+
+    readonly Process broker;
+    readonly Task<string> response;
+    readonly JavaScriptSerializer json = new JavaScriptSerializer();
+
+    internal Launcher(string path)
+    {
+        string dir = AppDomain.CurrentDomain.BaseDirectory;
+        broker = Process.Start(new ProcessStartInfo(Path.Combine(dir, "xllock.exe"),
+            "manual --series \"" + path + "\"") {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        });
+        response = broker.StandardOutput.ReadToEndAsync();
+    }
+
+    public void Dispose()
+    {
+        // No kill on close. Losing this pipe also frees the reservation if
+        // Explorer or this process exits in the middle of the conversation.
+        try { broker.StandardInput.Close(); }
+        catch (IOException) { }
+        broker.Dispose();
+    }
+
+    Result Complete(IDesktop ui, string ordinary = null)
+    {
+        Envelope reply = json.Deserialize<Envelope>(response.GetAwaiter().GetResult());
+        if (reply == null) throw new IOException("xllock 연결이 끊겼습니다.");
+        if (!reply.ok)
+        {
+            switch (reply.error.code)
+            {
+                case "locked": throw new IOException("이 파일에 이미 편집 요청이 있습니다. 기존 대기 창이나 Excel 창을 확인하세요.");
+                case "ambiguous_latest": throw new IOException("최신본과 내용이 같은 이전 버전이 있습니다. 어느 파일이 기준인지 먼저 확인하세요.");
+                case "no_series":
+                    // Let the CLI be the only stamp parser. A missing series,
+                    // ambiguous latest or other refusal must never fall through.
+                    if (ordinary != null && reply.error.details != null && reply.error.details.reason == "not_stamped")
+                    {
+                        ui.Ordinary(ordinary);
+                        return null;
+                    }
+                    throw new IOException("같은 폴더에 날짜와 시간이 붙은 버전이 필요합니다.\n예: Lead_261210_1600.xlsx (.xlsx, .xlsm, .xlsb)");
+                case "open_elsewhere": throw new IOException("다른 프로그램이 파일을 사용 중입니다. 닫은 후 다시 시도하세요.");
+                case "base_modified":
+                case "publish_failed": throw new IOException("다른 편집이나 파일 상태를 확인해야 하므로 새 버전을 게시하지 않았습니다. 작업 사본을 최신본과 비교하세요.\n" + reply.error.message);
+                default: throw new IOException("xllock을 확인하세요. 실행기와 호환되는 버전이 필요합니다.\n" + reply.error.message);
+            }
+        }
+        foreach (Failure warning in reply.warnings)
+            if (warning.code == "ledger_not_written" || warning.code == "newer_version_exists")
+                ui.Notify("저장 결과를 확인하세요.\n" + warning.message);
+        return reply.result;
+    }
+
+    internal void Run(string selected, IDesktop ui, bool open = false)
+    {
+        string line = broker.StandardError.ReadLine();
+        if (line == null) { Complete(ui, open ? selected : null); return; }
+        Turn turn = json.Deserialize<Turn>(line);
+        if (turn.@event == "busy")
+        {
+            line = ui.Choose(turn, open ? selected : null, delegate {
+                broker.StandardInput.WriteLine("wait");
+                return broker.StandardError.ReadLineAsync();
+            });
+            if (line == null) return;
+            if (line == "read")
+            {
+                if (open) { ReadSelected(selected, ui); return; }
+                broker.StandardInput.WriteLine("read");
+                Result read = Complete(ui);
+                if (read.state != "read") throw new IOException("읽기 전용 요청을 확인하지 못했습니다.");
+                ui.Open(selected, read.path, read.path, true);
+                return;
+            }
+            if (line.Length == 0) { Complete(ui); return; }
+            turn = json.Deserialize<Turn>(line);
+        }
+        else if (open && turn.@event == "edit" &&
+                 !String.Equals(selected, turn.@base, StringComparison.OrdinalIgnoreCase))
+        {
+            string choice = ui.Older(selected, turn.@base);
+            if (choice == "read") { ReadSelected(selected, ui); return; }
+            if (choice != "edit") return;
+        }
+        if (turn.@event != "edit") throw new IOException("호환되지 않는 xllock 응답입니다.");
+
+        // Copy, never SaveAs the original. Excel may rewrite a workbook
+        // even on a save with no edits. Opening this copy does not save it.
+        File.Copy(turn.@base, turn.staged, false);
+        try
+        {
+            if (!Unchanged(turn)) throw new IOException("복사하는 동안 최신본이 바뀌었습니다. 다시 시도하세요.");
+            if (broker.HasExited) throw new IOException("편집 예약이 해제됐습니다. 다시 시도하세요.");
+            string lastPath = ui.Open(selected, turn.@base, turn.staged, false);
+            if (!String.Equals(lastPath, turn.staged, StringComparison.OrdinalIgnoreCase))
+            {
+                DisposeRequest();
+                ui.Notify("다른 이름으로 저장했습니다. 같은 시리즈에서 가장 최신인 파일만 다음 편집에 반영됩니다.\n" +
+                    "작업 사본은 게시하지 않았습니다.\n" +
+                    lastPath + "\n기존 작업 사본\n" + turn.staged);
+                return;
+            }
+            if (Unchanged(turn))
+            {
+                DisposeRequest();
+                return;
+            }
+            broker.StandardInput.WriteLine("closed");
+            Result result = Complete(ui);
+            if (result.output == null || !result.output.published)
+                throw new IOException("저장한 버전을 확인하지 못했습니다.");
+            ui.Notify("새 버전을 저장했습니다.\n" + turn.output);
+        }
+        catch (Exception e)
+        {
+            throw new IOException(e.Message + "\n작업 사본 위치\n" + turn.staged, e);
+        }
+    }
+
+    void ReadSelected(string path, IDesktop ui)
+    {
+        DisposeRequest();
+        ui.Open(path, path, path, true);
+    }
+
+    void DisposeRequest()
+    {
+        broker.StandardInput.WriteLine("cancel");
+        broker.StandardInput.Close();
+        response.GetAwaiter().GetResult();
+    }
+
+    static bool Unchanged(Turn turn)
+    {
+        using (var hash = SHA256.Create())
+        using (var input = File.Open(turn.staged, FileMode.Open, FileAccess.Read, FileShare.None))
+            return String.Equals(BitConverter.ToString(hash.ComputeHash(input)).Replace("-", ""),
+                turn.sha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string Selection(string[] args, out bool open)
+    {
+        open = args.Length == 1 || (args.Length == 2 && args[0] == "--open");
+        if (!open && (args.Length != 2 || args[0] != "--edit"))
+            throw new ArgumentException("탐색기에서 파일 하나를 선택하세요.");
+        string path = Path.GetFullPath(args[args.Length - 1]);
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        if ((ext != ".xlsx" && ext != ".xlsm" && ext != ".xlsb") ||
+            Path.GetFileName(path).StartsWith("~$", StringComparison.Ordinal) ||
+            path.IndexOf(@"\.xllock\", StringComparison.OrdinalIgnoreCase) >= 0 ||
+            path.StartsWith(@"\\", StringComparison.Ordinal) ||
+            new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Network)
+            throw new ArgumentException("로컬 폴더의 .xlsx, .xlsm, .xlsb 파일 하나를 선택하세요.");
+        if (open && !File.Exists(path)) throw new IOException("선택한 파일을 찾을 수 없습니다.");
+        return path;
+    }
+
+    [STAThread]
+    static int Main(string[] args)
+    {
+        bool check = args.Length == 1 && args[0] == "--check";
+        try
+        {
+            if (check) { Registration.CheckCli(Application.StartupPath); return 0; }
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length == 0) { Registration.Configure(); return 0; }
+            bool open;
+            string path = Selection(args, out open);
+            using (var client = new Launcher(path)) client.Run(path, new Desktop(() => !client.broker.HasExited), open);
+            return 0;
+        }
+        catch (Exception e)
+        {
+            if (!check) MessageBox.Show(e.Message, "xllock으로 편집", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return 1;
+        }
+    }
+}

@@ -22,13 +22,17 @@ installed version.
 
 ## Write a new version
 
-1. Read the newest version and plan the edit. `xllock status --series <any
-   version>` names it (`result.base`) and shows who holds the lock, what is
-   open elsewhere, and recent runs.
+1. Run `xllock status --series <any version>`. While `manualRequested`
+   or `lock.held` is true, let the holder finish. Do other work or retry
+   with a delay. Never ask someone using Explorer to pause. Once free,
+   read `result.base` and plan from its actual bytes. Keep its
+   `result.baseSha256` with the plan. If the digest is null or the file
+   changed during the read, repeat from status.
 2. Run the write:
 
    ```text
    xllock run --series <any version> --expect-base <file you read>
+              --expect-base-sha256 <digest of the bytes you read>
               --holder <who you are> --message "Update WACC inputs"
               -- <command> [args...]
    ```
@@ -40,11 +44,16 @@ installed version.
    whose `run --help` lacks `--message`, include the intent in the
    `--holder` label alongside your identity.
 
-   Pass `--expect-base` whenever the edit was planned from an earlier read.
+   Pass both expectations for every earlier read. For an approved older
+   base, hash that file. Never refresh just the name or digest to force
+   a stale plan through. On older versions without digest support,
+   verify the planned digest against `XLLOCK_BASE` inside the command and
+   exit without saving on mismatch. Explorer priority requires 0.2.1 or
+   later for all writers. Never invoke the launcher's `manual` protocol.
    `--wait <seconds>` (default 10) is how long to wait for another holder.
 
-3. Read stdout: one JSON document. On success, report `result.output.path`.
-   `result.output.published: false` means the command saved nothing.
+3. Read the one JSON document on stdout. Report `result.output.path` only
+   when `result.output.published` is true.
 
 The command receives `XLLOCK_BASE` (read it, never change it),
 `XLLOCK_OUTPUT` (the staged path to save to), and `XLLOCK_SERIES_DIR`, all
@@ -68,14 +77,14 @@ Exit 0 is success, 1 a failure with `error.code`, 2 an invalid invocation.
 
 | `error.code` | Do |
 | --- | --- |
-| `locked` | Check `details.holder.message` for overlap, do independent work, then retry. If it persists, report the holder and intended edit when available |
-| `base_moved` | Use `details.publications` to focus your review. Read `details.base`, check what was already done, and replan any remaining edit with that file as `--expect-base` |
+| `locked` | Check `details.holder.message` and status. Retry from step 1 after the holder finishes, even after a manual edit with the same filename |
+| `base_moved` | Review `details.publications`, reread the actual latest bytes and replan only what remains. The filename can match when `details.bytesChanged` is true |
 | `open_elsewhere` | Finish other work, then ask the person once to save and close the files in `details.open`; never edit their open workbook |
 | `ambiguous_latest` | Ask which version is current; retry with `--base <file>` |
 | `no_series` | Fix the path (`details.reason`); `no_later_stamp` has no fix, report it |
 | `child_failed` | Read the command's output on stderr; nothing was published. If `details.baseChanged` is true, also act as for `base_modified` |
 | `base_modified` | Nothing was published; tell the person the base changed and may need restoring |
-| `publish_failed` | The command left its output open, the name was taken, or processes it started outlived it (`details.stillRunning`); fix that, then retry |
+| `publish_failed` | Keep `details.staged`. Check `details.conflict`, editors and `details.stillRunning`. Compare with current work and replan. Never auto-merge, publish the stale copy or overwrite a version |
 | `invalid_invocation` | Fix the arguments from the message and `--help` |
 | `io_error`, `internal_error` | Report the message; do not work around xllock |
 

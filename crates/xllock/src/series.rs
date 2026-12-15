@@ -230,6 +230,10 @@ impl SeriesRef {
         self.state_dir().join(format!("{}.lock", self.key()))
     }
 
+    pub fn manual_path(&self) -> PathBuf {
+        self.state_dir().join(format!("{}.manual", self.key()))
+    }
+
     pub fn holder_path(&self) -> PathBuf {
         self.state_dir().join(format!("{}.holder.json", self.key()))
     }

@@ -7,6 +7,7 @@ mod cli;
 mod commands;
 mod envelope;
 mod hook;
+mod manual;
 mod release;
 mod upgrade;
 

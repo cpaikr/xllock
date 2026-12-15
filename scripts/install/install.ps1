@@ -8,6 +8,7 @@
 param(
     [Parameter(Mandatory)][string] $Archive,
     [Parameter(Mandatory)][string] $Checksums,
+    [switch] $Explorer,
     [string] $BinDirectory = (Join-Path $env:LOCALAPPDATA 'xllock\bin')
 )
 
@@ -180,6 +181,24 @@ try {
     }
     $candidate = Join-Path $stage $executableName
 
+    # The optional companion stays outside the single-executable archive.
+    # Check the exact bytes to install before changing a working CLI.
+    if ($Explorer) {
+        $launcherName = 'xllock-explorer.exe'
+        $launcher = Join-Path $stage $launcherName
+        $launcherPath = Join-Path $BinDirectory $launcherName
+        Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $Archive) $launcherName) -Destination $launcher
+        $listed = @(Get-Content -LiteralPath $Checksums | Where-Object { $_ -match '  xllock-explorer\.exe$' })
+        $digest = (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($listed.Count -ne 1 -or $listed[0] -cne "$digest  $launcherName") {
+            throw 'Missing, duplicate or mismatched Explorer checksum. No installation was changed.'
+        }
+        if ((Test-Path -LiteralPath $launcherPath) -and
+            [Reflection.AssemblyName]::GetAssemblyName($launcherPath).Name -cne 'xllock-explorer') {
+            throw "Refusing to replace an unrelated file at $launcherPath."
+        }
+    }
+
     # Check the candidate before it replaces a working installation.
     $reported = (& $candidate --version) -join ' '
     if ($LASTEXITCODE -ne 0 -or $reported -cne "xllock $version") {
@@ -228,6 +247,20 @@ try {
     }
 
     Write-Output "Installed xllock $version to $destination"
+    if ($Explorer) {
+        try {
+            if (Test-Path -LiteralPath $launcherPath) {
+                [IO.File]::Replace($launcher, $launcherPath, [NullString]::Value)
+            }
+            else {
+                [IO.File]::Move($launcher, $launcherPath)
+            }
+        }
+        catch {
+            throw "The CLI is installed. Close manual edits and rerun to update the launcher. $($_.Exception.Message)"
+        }
+        Write-Output "Open $launcherPath to configure Explorer. No settings were changed."
+    }
     Write-Output "Add $BinDirectory to the user PATH if needed; new terminals pick up a persistent PATH change."
 }
 finally {

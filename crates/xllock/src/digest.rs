@@ -2,7 +2,6 @@
 //! the base was not changed. It is the only reason xllock reads a workbook.
 
 use std::fmt;
-use std::io::Read as _;
 use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -13,7 +12,10 @@ pub struct Digest([u8; 32]);
 
 impl Digest {
     pub fn of_file(path: &Path) -> std::io::Result<Self> {
-        let mut file = std::fs::File::open(path)?;
+        Self::of_reader(std::fs::File::open(path)?)
+    }
+
+    pub(crate) fn of_reader(mut file: impl std::io::Read) -> std::io::Result<Self> {
         let mut hasher = Sha256::new();
         let mut buf = vec![0; 1 << 16];
         loop {
@@ -36,6 +38,14 @@ impl Digest {
             out[i] = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
         }
         Some(Self(out))
+    }
+}
+
+impl std::str::FromStr for Digest {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::from_hex(text).ok_or("expected 64 hexadecimal digits")
     }
 }
 

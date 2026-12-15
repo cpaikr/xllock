@@ -1,0 +1,200 @@
+using System;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+internal sealed class Desktop : Launcher.IDesktop
+{
+    const string Title = "xllock으로 편집";
+    readonly Func<bool> reserved;
+
+    internal Desktop(Func<bool> reserved) { this.reserved = reserved; }
+
+    internal static string Description(Launcher.Turn busy, DateTimeOffset now)
+    {
+        if (busy.open != null) return "다른 프로그램에서 열려 있습니다.\n" + busy.open;
+        var h = busy.holder;
+        if (h == null) return "다른 작업이 진행 중입니다.";
+        DateTimeOffset start;
+        string elapsed = "";
+        if (DateTimeOffset.TryParse(h.startedAt, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal, out start))
+        {
+            TimeSpan delta = now > start ? now - start : TimeSpan.Zero;
+            elapsed = String.Format("   {0}분 {1}초 경과", (int)delta.TotalMinutes, delta.Seconds);
+        }
+        return (h.label ?? "다른 작업") + elapsed + "\n" + (h.message ?? "편집 내용이 표시되지 않았습니다.");
+    }
+
+    internal static Form Panel(string heading, string detail)
+    {
+        var dialog = new Form {
+            Text = Title, StartPosition = FormStartPosition.CenterScreen, MinimizeBox = true,
+            MaximizeBox = false, FormBorderStyle = FormBorderStyle.FixedDialog,
+            Font = new Font("Malgun Gothic", 10), AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScaleDimensions = new SizeF(96,96), ClientSize = new Size(486, 222),
+            BackColor = Color.White
+        };
+        dialog.Controls.Add(new Label {
+            Text = heading, Name = "title", UseMnemonic = false, AutoEllipsis = true,
+            Font = new Font(dialog.Font.FontFamily, 13, FontStyle.Bold),
+            ForeColor = Color.FromArgb(18,87,65), Bounds = new Rectangle(20,16,446,32)
+        });
+        dialog.Controls.Add(new TextBox {
+            Text = detail.Replace("\n","\r\n"), Name = "detail", Multiline = true, ReadOnly = true,
+            BackColor = Color.White, BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical,
+            Bounds = new Rectangle(22,55,442,98), TabStop = false
+        });
+        return dialog;
+    }
+
+    static Button ActionButton(Form dialog, string caption, int x, int width)
+    {
+        var button = new Button { Text = caption, Bounds = new Rectangle(x,169,width,36) };
+        dialog.Controls.Add(button);
+        return button;
+    }
+
+    public string Older(string selected, string latest)
+    {
+        using (var dialog = Panel("선택한 파일보다 최신 버전이 있습니다",
+            "선택한 파일   " + Path.GetFileName(selected) + "\n최신본   " + Path.GetFileName(latest)))
+        {
+            var edit = ActionButton(dialog, "최신본 편집", 22, 134);
+            edit.DialogResult = DialogResult.Yes;
+            ActionButton(dialog, "선택한 파일 읽기 전용", 166, 190).DialogResult = DialogResult.No;
+            var cancel = ActionButton(dialog, "취소", 366, 98);
+            cancel.DialogResult = DialogResult.Cancel;
+            dialog.AcceptButton = edit;
+            dialog.CancelButton = cancel;
+            dialog.ActiveControl = edit;
+            var answer = dialog.ShowDialog();
+            return answer == DialogResult.Yes ? "edit" : answer == DialogResult.No ? "read" : null;
+        }
+    }
+
+    public void Ordinary(string path)
+    {
+        // Launch Excel itself. Asking the shell to open the document would
+        // re-enter the default handler. Never search the document directory.
+        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+        using (var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view))
+        using (var key = machine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\excel.exe"))
+        {
+            string exe = key == null ? null : key.GetValue(null) as string;
+            if (String.IsNullOrEmpty(exe)) continue;
+            exe = exe.Trim('"');
+            if (exe.Length < 4 || exe[1] != ':' || exe[2] != '\\' ||
+                !String.Equals(Path.GetFileName(exe), "EXCEL.EXE", StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(exe)) continue;
+            using (System.Diagnostics.Process.Start(ExcelCommand(exe, path))) return;
+        }
+        throw new IOException("데스크톱 Excel을 찾을 수 없습니다. Excel 설치 상태를 확인하세요.");
+    }
+
+    internal static System.Diagnostics.ProcessStartInfo ExcelCommand(string exe, string path)
+    {
+        return new System.Diagnostics.ProcessStartInfo(exe, "\"" + path + "\"") {
+            UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)
+        };
+    }
+
+    public string Choose(Launcher.Turn busy, string exactRead, Func<Task<string>> wait)
+    {
+        string choice = null;
+        using (var dialog = Panel("다른 작업이 끝나면 최신본을 열 수 있습니다", Description(busy, DateTimeOffset.UtcNow)))
+        using (var timer = new Timer { Interval = 200 })
+        {
+            var start = ActionButton(dialog, "편집 대기", 40, 112);
+            start.BackColor = Color.FromArgb(18,104,75);
+            start.ForeColor = Color.White;
+            start.FlatStyle = FlatStyle.Flat;
+            var read = ActionButton(dialog, exactRead == null ? "읽기 전용 열기" : "선택한 파일 읽기 전용", 162, 198);
+            var cancel = ActionButton(dialog, "취소", 370, 94);
+            dialog.AcceptButton = start;
+            dialog.CancelButton = cancel;
+            dialog.ActiveControl = start;
+            Task<string> next = null;
+            start.Click += delegate {
+                start.Enabled = read.Enabled = false;
+                dialog.AcceptButton = null;
+                dialog.Controls["title"].Text = "최신본을 기다리는 중입니다";
+                next = wait();
+            };
+            read.Click += delegate { choice = "read"; dialog.Close(); };
+            cancel.Click += delegate { dialog.Close(); };
+            timer.Tick += delegate {
+                if (next != null && next.IsCompleted)
+                {
+                    choice = next.GetAwaiter().GetResult() ?? "";
+                    dialog.Close();
+                }
+                else if (busy.holder != null)
+                {
+                    string text = Description(busy, DateTimeOffset.UtcNow).Replace("\n","\r\n");
+                    if (dialog.Controls["detail"].Text != text) dialog.Controls["detail"].Text = text;
+                }
+            };
+            timer.Start();
+            dialog.ShowDialog();
+        }
+        return choice;
+    }
+
+    public string Open(string selected, string basis, string path, bool readOnly)
+    {
+        string heading = readOnly ? "읽기 전용으로 엽니다" : "최신본의 작업 사본을 엽니다";
+        string names = "선택한 파일   " + Path.GetFileName(selected);
+        if (readOnly) names += "\n열 파일   " + Path.GetFileName(path);
+        else names += "\n최신본   " + Path.GetFileName(basis) + "\n편집할 파일   " + Path.GetFileName(path);
+        using (var dialog = Panel(heading, names))
+        {
+            dialog.ControlBox = false;
+            dialog.Controls.Add(new Label {
+                Bounds = new Rectangle(22,164,442,55),
+                Text = readOnly ? "편집 대기를 해제했습니다." :
+                    "Ctrl+S로 저장한 뒤 통합 문서를 닫으면 새 버전이 됩니다.\n다른 이름으로 저장한 파일은 별도로 관리하세요."
+            });
+            dialog.Show();
+            dialog.Refresh();
+            using (var excel = new ExcelSession(path, readOnly))
+            using (var timer = new Timer { Interval = 600 })
+            {
+                dialog.Controls["title"].Text = readOnly ? "읽기 전용으로 열었습니다" : "Excel에서 편집 중입니다";
+                // Keep the source and destination visible on stale selections.
+                // A timer pumps the STA between COM calls, including modal saves.
+                dialog.TopMost = true;
+                int ticks = 0;
+                bool lost = false;
+                bool closed = false;
+                Exception failure = null;
+                timer.Tick += delegate {
+                    timer.Stop();
+                    if (++ticks == 10) dialog.Hide();
+                    if (!readOnly && !lost && !reserved())
+                    {
+                        lost = true;
+                        Notify("편집 예약이 끊겨 자동 게시가 중단됐습니다. 작업 사본을 저장하고 닫은 뒤 최신본과 비교하세요.\n" + path);
+                    }
+                    try { closed = excel.Closed(); }
+                    catch (Exception e) { failure = e; }
+                    if (closed || failure != null) { dialog.Close(); Application.ExitThread(); }
+                    else timer.Start();
+                };
+                timer.Start();
+                Application.Run();
+                if (failure != null) throw failure;
+                if (!closed) throw new IOException("통합 문서가 닫혔는지 확인하지 못했습니다.");
+                return excel.LastPath;
+            }
+        }
+    }
+
+    public void Notify(string text)
+    {
+        MessageBox.Show(text, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+}

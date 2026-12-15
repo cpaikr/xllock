@@ -6,7 +6,8 @@
 # on it:
 #   xllock-<version>-win32-x64.tar.gz  xllock.exe and LICENSE.md, regular files
 #   install.ps1                        scripts/install/install.ps1, version filled in
-#   SHA256SUMS                         "<sha256>  <name>" LF lines: archive, install.ps1
+#   xllock-explorer.exe                optional per-user Explorer launcher
+#   SHA256SUMS                         "<sha256>  <name>" LF lines for the three above
 #   release-manifest.json              version, tag, sourceRevision, compiler,
 #                                      targets[{target, archive, sha256, runtimeCertified}]
 [CmdletBinding()]
@@ -31,6 +32,7 @@ $versionDirectory = Join-Path $publishRoot $Version
 $target = 'win32-x64'
 $archiveName = "xllock-$Version-$target.tar.gz"
 $installerName = 'install.ps1'
+$launcherName = 'xllock-explorer.exe'
 $utf8 = [System.Text.UTF8Encoding]::new($false)
 
 if (Test-Path -LiteralPath $versionDirectory) {
@@ -119,7 +121,10 @@ try {
         }
         [System.IO.File]::WriteAllText((Join-Path $bundleDirectory $installerName), $installer, $utf8)
 
-        $checksumText = -join (@($archiveName, $installerName) |
+        # Existing clients reject any archive containing a second executable.
+        & (Join-Path $PSScriptRoot 'build-explorer.ps1') -OutputPath (Join-Path $bundleDirectory $launcherName)
+
+        $checksumText = -join (@($archiveName, $installerName, $launcherName) |
                 ForEach-Object { "$(Get-Sha256 (Join-Path $bundleDirectory $_))  $_`n" })
         [System.IO.File]::WriteAllText((Join-Path $bundleDirectory 'SHA256SUMS'), $checksumText, $utf8)
 
@@ -145,7 +150,7 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $bundleDirectory 'release-manifest.json'),
             ($manifest | ConvertTo-Json -Depth 5) + "`n", $utf8)
 
-        $expected = @($archiveName, $installerName, 'SHA256SUMS', 'release-manifest.json') | Sort-Object
+        $expected = @($archiveName, $installerName, $launcherName, 'SHA256SUMS', 'release-manifest.json') | Sort-Object
         $present = @(Get-ChildItem -LiteralPath $bundleDirectory -Force | ForEach-Object Name) | Sort-Object
         if (($present -join '|') -cne ($expected -join '|')) {
             throw "The bundle holds '$($present -join ', ')', not exactly '$($expected -join ', ')'."

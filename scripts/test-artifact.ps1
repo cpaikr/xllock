@@ -35,11 +35,14 @@ function Invoke-Installer {
     param(
         [Parameter(Mandatory)] [string] $ChecksumPath,
         [Parameter(Mandatory)] [string] $BinDirectory,
-        [string] $ArchivePath = $archive
+        [string] $ArchivePath = $archive,
+        [switch] $Explorer
     )
 
+    $extra = @()
+    if ($Explorer) { $extra += '-Explorer' }
     & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ReleaseDirectory 'install.ps1') `
-        -Archive $ArchivePath -Checksums $ChecksumPath -BinDirectory $BinDirectory | Write-Host
+        -Archive $ArchivePath -Checksums $ChecksumPath -BinDirectory $BinDirectory @extra | Write-Host
     if ($LASTEXITCODE -ne 0) {
         throw "install.ps1 failed with exit code $LASTEXITCODE."
     }
@@ -149,6 +152,41 @@ try {
         throw "The installed executable reported '$reported' instead of 'xllock $Version'."
     }
 
+    # The optional launcher ships separately. Check the exact asset and the
+    # installed CLI's compatibility without touching Explorer or Excel.
+    $launcher = Join-Path $ReleaseDirectory 'xllock-explorer.exe'
+    $expected = "$(Get-Sha256 $launcher)  xllock-explorer.exe"
+    $listed = @(Get-Content -LiteralPath $checksums | Where-Object { $_ -match '  xllock-explorer\.exe$' })
+    if ($listed.Count -ne 1 -or $listed[0] -cne $expected -or
+        [Reflection.AssemblyName]::GetAssemblyName($launcher).Name -cne 'xllock-explorer') {
+        throw 'Explorer launcher identity or checksum mismatch.'
+    }
+    $installedLauncher = Join-Path $binDirectory 'xllock-explorer.exe'
+    $badList = Join-Path $workDirectory 'bad-launcher-SHA256SUMS'
+    [IO.File]::WriteAllText($badList, (Get-Content -LiteralPath $checksums -Raw).Replace($expected, ('0' * 64) + '  xllock-explorer.exe'))
+    $rejected = $false
+    try { Invoke-Installer -ChecksumPath $badList -BinDirectory $binDirectory -Explorer 2>$null }
+    catch { $rejected = $true }
+    if (-not $rejected -or (Test-Path -LiteralPath $installedLauncher)) {
+        throw 'Invalid Explorer checksum was accepted.'
+    }
+    Invoke-Installer -ChecksumPath $checksums -BinDirectory $binDirectory -Explorer
+    Invoke-Installer -ChecksumPath $checksums -BinDirectory $binDirectory -Explorer
+    if ((Get-Sha256 $launcher) -cne (Get-Sha256 $installedLauncher)) { throw 'Installed launcher mismatch.' }
+    $check = [Diagnostics.ProcessStartInfo]::new($installedLauncher, '--check')
+    $check.UseShellExecute = $false
+    $process = [Diagnostics.Process]::Start($check)
+    try {
+        if (-not $process.WaitForExit(15000)) {
+            $process.Kill()
+            throw 'The Explorer compatibility check timed out.'
+        }
+        if ($process.ExitCode -ne 0) { throw 'The launcher rejected the installed CLI.' }
+    }
+    finally {
+        $process.Dispose()
+    }
+
     # The receipt `xllock upgrade` manages the installation by.
     $receiptBytes = [System.IO.File]::ReadAllBytes($receiptPath)
     $receipt = [System.Text.Encoding]::UTF8.GetString($receiptBytes) | ConvertFrom-Json
@@ -206,7 +244,8 @@ try {
     }
 
     $run = Invoke-XlLock $executable 0 @(
-        'run', '--series', $base, '--expect-base', 'Lead_261210_1600.xlsx', '--message', 'Update forecast', '--',
+        'run', '--series', $base, '--expect-base', 'Lead_261210_1600.xlsx',
+        '--expect-base-sha256', $status.result.baseSha256, '--message', 'Update forecast', '--',
         $windowsPowerShell, '-NoProfile', '-Command', 'Set-Content -LiteralPath $env:XLLOCK_OUTPUT -Value next'
     )
     if (-not $run.ok -or -not $run.result.output.published -or $run.result.message -cne 'Update forecast' -or

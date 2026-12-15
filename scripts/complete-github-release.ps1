@@ -152,7 +152,7 @@ function Assert-ReleaseBundle([string] $BundleDirectory, [string] $BundleVersion
     Assert-True (Test-Path -LiteralPath $BundleDirectory -PathType Container) "Release bundle directory '$BundleDirectory' does not exist"
 
     $archiveName = Get-ArchiveName $BundleVersion
-    $assets = @($archiveName) + $installerNames
+    $assets = @($archiveName) + $installerNames + @('xllock-explorer.exe')
     $expected = $assets + @($checksumFileName, $manifestFileName)
     $present = @(Get-ChildItem -LiteralPath $BundleDirectory -Force | ForEach-Object Name)
     $missing = @($expected | Where-Object { $present -cnotcontains $_ })

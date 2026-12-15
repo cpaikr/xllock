@@ -52,7 +52,8 @@ function New-Bundle([string] $Name, [string] $BundleVersion = $version) {
     # Rendered as publish.ps1 does it.
     $template = [System.IO.File]::ReadAllText((Join-Path $sourceRoot 'scripts/install/install.ps1'))
     [System.IO.File]::WriteAllText((Join-Path $bundle 'install.ps1'), $template.Replace('@@VERSION@@', $BundleVersion), [System.Text.UTF8Encoding]::new($false))
-    Write-Checksums $bundle @($archive, 'install.ps1')
+    Set-Content -LiteralPath (Join-Path $bundle 'xllock-explorer.exe') -Value 'placeholder launcher' -NoNewline
+    Write-Checksums $bundle @($archive, 'install.ps1', 'xllock-explorer.exe')
     Write-Manifest $bundle @{
         version = $BundleVersion; tag = "v$BundleVersion"; sourceRevision = $sourceSha; compiler = 'rustc@1.92.0'
         targets = @(@{ target = 'win32-x64'; archive = $archive; sha256 = (Get-Sha256 (Join-Path $bundle $archive)); runtimeCertified = $true })
@@ -117,6 +118,11 @@ Test-Case 'extra asset is refused' {
     Set-Content -LiteralPath (Join-Path $bundle 'notes.txt') -Value 'extra'
     Assert-Verify $bundle 'unexpected: notes.txt'
 }
+Test-Case 'tampered Explorer launcher is refused' {
+    $bundle = New-Bundle 'tampered-explorer'
+    Add-Content -LiteralPath (Join-Path $bundle 'xllock-explorer.exe') -Value 'tampered'
+    Assert-Verify $bundle 'SHA256SUMS does not match'
+}
 Test-Case 'checksum mismatch is refused' {
     $bundle = New-Bundle 'checksum'
     Add-Content -LiteralPath (Join-Path $bundle 'install.ps1') -Value 'tampered'
@@ -133,7 +139,7 @@ Test-Case 'installer differing from source is refused' {
     $bundle = New-Bundle 'installer'
     Set-Content -LiteralPath (Join-Path $bundle 'install.ps1') -Value 'other installer' -NoNewline
     $archive = "xllock-$version-win32-x64.tar.gz"
-    Write-Checksums $bundle @($archive, 'install.ps1')
+    Write-Checksums $bundle @($archive, 'install.ps1', 'xllock-explorer.exe')
     Assert-Verify $bundle 'Installer install.ps1 differs from source'
 }
 Test-Case 'archive with other contents is refused' {
@@ -142,7 +148,7 @@ Test-Case 'archive with other contents is refused' {
     Set-Content -LiteralPath (Join-Path $stage 'xllock-test-child.exe') -Value 'not shipped' -NoNewline
     $archive = "xllock-$version-win32-x64.tar.gz"
     & $tar -czf (Join-Path $bundle $archive) -C $stage 'xllock.exe' 'LICENSE.md' 'xllock-test-child.exe'
-    Write-Checksums $bundle @($archive, 'install.ps1')
+    Write-Checksums $bundle @($archive, 'install.ps1', 'xllock-explorer.exe')
     $manifest = Get-Content -LiteralPath (Join-Path $bundle 'release-manifest.json') -Raw | ConvertFrom-Json -AsHashtable
     $manifest.targets[0].sha256 = Get-Sha256 (Join-Path $bundle $archive)
     Write-Manifest $bundle $manifest
@@ -235,7 +241,7 @@ function New-Remote([string] $Mode) {
     $root = Join-Path $WorkDirectory "gh-$script:fixtureIndex"
     $bundle = New-Bundle "gh-$script:fixtureIndex-bundle"
     New-Item -ItemType Directory -Path (Join-Path $root 'remote') | Out-Null
-    $assets = @("xllock-$version-win32-x64.tar.gz", 'install.ps1', 'SHA256SUMS', 'release-manifest.json')
+    $assets = @("xllock-$version-win32-x64.tar.gz", 'install.ps1', 'xllock-explorer.exe', 'SHA256SUMS', 'release-manifest.json')
     if ($Mode -eq 'published') { foreach ($a in $assets) { Copy-Item -LiteralPath (Join-Path $bundle $a) -Destination (Join-Path $root 'remote') } }
     if ($Mode -eq 'partial') { Copy-Item -LiteralPath (Join-Path $bundle $assets[0]) -Destination (Join-Path $root 'remote') }
     $remote = [pscustomobject]@{ Root = $root; Bundle = $bundle; Assets = $assets }

@@ -19,6 +19,8 @@ pub struct Status {
     /// Oldest first.
     pub members: Vec<Version>,
     pub lock: LockState,
+    pub manual_requested: bool,
+    pub base_digest: Option<Digest>,
     pub open: Vec<crate::error::OpenMember>,
     /// Older members byte-identical to the newest one.
     pub duplicates_of_newest: Vec<String>,
@@ -98,7 +100,20 @@ pub fn status(path: &Path) -> Result<Status, Error> {
     }
     let mut entries: Vec<Entry> = lines.into_iter().filter_map(|line| line.run().cloned()).collect();
     let ledger = entries.split_off(entries.len().saturating_sub(LEDGER_TAIL));
-    Ok(Status { series, members, lock, open: probed.open, duplicates_of_newest, staged, ledger, notices })
+    let manual = series.manual_path();
+    let manual_requested = SeriesLock::is_held(&manual).map_err(Error::io("check", manual))?;
+    Ok(Status {
+        series,
+        members,
+        base_digest: newest_digest,
+        lock,
+        manual_requested,
+        open: probed.open,
+        duplicates_of_newest,
+        staged,
+        ledger,
+        notices,
+    })
 }
 
 fn lock_state(series: &SeriesRef) -> Result<LockState, Error> {

@@ -491,7 +491,7 @@ folder (a thread blocked in the kernel may delay exit); single-write
 ledger appends not interleaving on a network share; whether on-access
 scanning is what makes the first open of a new file slow.
 
-### M5 - edit messages (v0.2.0, unreleased)
+### M5 - edit messages (v0.2.0, tagged and installed locally)
 
 Decided 2026-12-15. Every `run` requires a one-line `--message` so
 sessions working on the same model can spot overlapping edits while
@@ -504,6 +504,134 @@ This breaks invocations that omit the message. The
 [consumer skill](skills/xllock/SKILL.md) uses the holder label for intent
 on older installations. Next action for release is to update any external
 callers alongside the executable and distribute the skill.
+
+### M6 - Explorer manual editing (0.2.1, local candidate)
+
+Baseline on 2026-12-15, installed 0.2.0 (also tagged locally). With invented
+files under `.tmp/manual/`, a paused test child staged `start+AI`. A
+second ReadWrite handle sharing Read made status show both the lock and
+openElsewhere. Releasing the child still published with no warning. The
+later append left `start+User` on the older name and audit found no stray.
+This used a Windows file handle, not Excel. That build also noticed a
+new member during a run only after the move, and only if newer.
+
+Implementation order and acceptance checks:
+
+1. Harden publication. Compare the member list, hold protective handles
+   across final validation and the exclusive move, check the base bytes,
+   and preserve staged work on conflict. Reproduce the baseline and
+   intervening older and newer stamps as process tests. Expose the newest
+   digest in status and check an optional expected digest under lock for
+   plans made before a same-name save.
+2. Add a per-series OS lock for a manual request. Every AI attempt must
+   pass admission while synchronized with registration. Keep the existing
+   writer running, serialize duplicate clicks and re-resolve on handoff.
+   A separate manual CLI invocation holds the locks for the launcher's
+   pipe lifetime, never joins the child job and never drives Excel. Test
+   A, waiting B/C, a person, then fresh plans from the saved bytes,
+   unrelated series, cancellation, EOF, process death and failures.
+3. Build a separate .NET Framework Windows launcher. Show Korean choices,
+   intent and elapsed time, automatic wait, explicit verified read-only
+   access and the resolved names. Use a fresh Excel instance and a
+   checked private working copy. Keep the reservation through confirmed
+   open and workbook close, independent of file handles or Save As.
+   Publish only changed saves, keep conflicts for recovery, never merge.
+   Check idle, stale selection, unsupported names, ambiguous latest,
+   spaces, Korean, no save and unavailable Excel without requiring Excel.
+4. Ship the optional GUI as a separate checksummed asset beside the CLI
+   archive. Keep the CLI installer/receipt and upgrade archive compatible
+   with installed clients. Provide per-user registration and removal with
+   ownership checks and rollback. Test against isolated keys or a fake
+   registry, certify packaging locally and keep all real associations
+   intact. Stop before distribution during this initial phase.
+5. Run fmt, clippy, tests and isolated Windows/Excel checks where possible.
+   Review the shared flow independently, fix findings and reconcile help,
+   user guide, release notes, skill and architecture. Record observed
+   results, residual advisory limits and outstanding validation here.
+
+Results on 2026-12-15:
+
+- Implemented the [manual protocol](ARCHITECTURE.md#explorer-and-xllock-manual)
+  in the CLI and the per-user [launcher](explorer/Launcher.cs) separately.
+  The launcher works on a checked private copy, keeps the original and
+  leaves unpublished staging files for inspection, even unchanged ones.
+  Empty output fails. Byte-identical output never becomes a new version.
+  This settles the copy-only child question. Equality is byte equality,
+  so a save that rewrites only Excel metadata can produce a version.
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
+  `cargo test` passed (102 tests). A sandboxed ACL fixture could still
+  list a denied directory. The full run passed with the normal Windows
+  account and temporary folders under `.tmp/manual/`. The A/B/C fixture
+  signals that both waiters actually blocked before registering the
+  person. The bypass regression leaves the saved AI copy in staging.
+- Independent review led to checking Save As on AfterSave, requiring
+  close confirmation, refusing zero bytes, guarding the base during
+  hashing and retrying transient sharing conflicts. Updated the agent
+  skill to reread and replan on resumption even for the same filename.
+- The Windows Forms dialog accepted all three choices with the intended
+  default (`.tmp/manual/gui/dialog.png`). The fake registry suite covered
+  ownership and rollback at 18 failure points. The UI fixture used the
+  real CLI and fake Excel. The offline publisher suite passed 21 cases.
+  Local `publish.ps1 0.2.1` and `complete-github-release.ps1 -VerifyOnly`
+  passed. The initial dirty-tree build in `.tmp/release-31336/before-settings/`
+  and unpacked pair in `target/preview/0.2.1/` predate M7. Do not distribute.
+- Observed in isolated desktop Excel with invented Korean filenames under
+  `.tmp/manual/gui/` for .xlsx, .xlsm and .xlsb. A throwaway harness ran
+  the launcher protocol and Excel adapter, changed a cell in the visible
+  working copy, saved, closed and published. A verified read-only reopen
+  read the changed cell. Save As to a separate name triggered AfterSave
+  before the next poll and retained the intermediate staging copy without
+  publishing it. These were programmatic saves in fresh instances, with
+  no macros or external links. The dialog and registration were tested
+  separately. Excel startup was sometimes slow during the repeated runs.
+  At 19:01 four windowless Excel automation processes started during
+  validation were still running. The throwaway harness did not log its
+  own Excel PIDs, so attribution and full process cleanup are unverified.
+  No process was forcibly terminated. Record only the new instance PIDs
+  in a future isolated check to distinguish shutdown from workbook close.
+
+M6 ran without registration, system installation, release or push.
+Unverified: real Explorer placement, cloud sync, relative external links,
+macro behavior and recovery from a crash during Excel's own save. Lock
+release enables retries by live agents. It cannot restart a finished one.
+
+### M7 - optional double-click and public release (v0.2.1)
+
+1. Reuse the companion's settings window for two independent per-user
+   options. Keep the verb opt-in. Advertise xllock to Default Apps only
+   on request. Windows owns the final choice per extension. Test conflicts,
+   uninstall and rollback against substitute keys. No machine installation.
+2. Route an ordinary local workbook directly to Excel. For a stamped
+   selection give an explicit choice between reading the selected older
+   version and editing the latest. Never bypass a coordination error.
+   Exercise the real CLI with a fake desktop, including wait and cancel.
+3. Check delivery of the companion with the existing CLI, refresh the
+   usage and installation docs, run offline tests and independent review.
+4. Build from the final commit, check CI and the candidate, then publish
+   the authorized GitHub release and verify the downloaded assets.
+
+Decisions and checks on 2026-12-15:
+
+- The user authorized push and public release after local validation.
+  System installation and changing this account's associations remain
+  outside scope. The M6 local build predates the settings window.
+- Keep the optional executable separately checksummed. Add `-Explorer`
+  to the same installer. CLI-only upgrades preserve its path. Settings
+  register the application on request and link to Windows for the
+  per-extension choice. No installer wizard or background service.
+- Tested the ordinary-file route with a fake desktop and real sibling
+  CLI, plus older selection, exact read, ambiguity, busy handoff and
+  cancellation. Fake registry tests cover failures during both setup and
+  removal. Review found two edge cases. Guard the Open With handler on
+  removal and invalidate a cancelled close when Excel is ready again.
+- Rust format, clippy and 102 tests passed. Release fixtures passed all
+  21 cases. Logs are under `.tmp/release-31336/`. The release build goes
+  to `target/publish/0.2.1/`. Verify the candidate and public downloads
+  against the tagged source using the [release runbook](docs/release.md).
+- Unverified in real Explorer: settings placement, activation through the
+  default association, and forwarding to Excel via App Paths. Use trusted
+  local folders only. After release, verify on a consenting test account,
+  then update all participating agents and the skill together.
 
 ## Open decisions
 
@@ -525,11 +653,6 @@ callers alongside the executable and distribute the skill.
 - **`xltop`.** Its plan wanted an ownership record written by the Excel
   helper. The holder record and ledger here may serve it; decide when xltop
   is built.
-- **Identical output, for copy-only children.** Whether `run` should refuse
-  to publish an output byte-identical to its base (or publish it and have
-  the ledger settle the following `ambiguous_latest`). Settled for Excel
-  children: an Excel save is never byte-identical (observed 2026-12-14), so
-  only a child that copies bytes can do this. Decide when one does.
 - **Owner file layout.** Observe a non-ASCII user name in Excel's owner file
   and decode it, or keep reporting ASCII names only.
 - **Third-party notices in the archive.** `xllock.exe` statically links Rust

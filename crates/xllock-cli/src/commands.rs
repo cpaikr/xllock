@@ -27,6 +27,7 @@ pub struct Output {
 pub fn run(command: Command, started: Instant) -> Result<Output, Failure> {
     match command {
         Command::Run(args) => run_child(args, started),
+        Command::Manual(args) => crate::manual::run(&args.series),
         Command::Status(args) => xllock::status::status(&args.series).map(status_json).map_err(|e| failure(&e)),
         Command::Audit(args) => {
             let root = args.root.unwrap_or_else(|| PathBuf::from("."));
@@ -143,13 +144,14 @@ fn run_child(args: RunArgs, started: Instant) -> Result<Output, Failure> {
     let request = Request {
         series: args.series,
         expect_base: args.expect_base,
+        expect_digest: args.expect_base_sha256,
         base: args.base,
         wait: Duration::from_secs(args.wait),
         holder: args.holder,
         message,
         started,
     };
-    let prepared = xllock::run::begin(request).map_err(|e| failure(&e))?;
+    let prepared = xllock::run::begin(&request).map_err(|e| failure(&e))?;
     let (program, rest) = args.command.split_first().expect("clap requires a command");
     // The child's stdout joins its stderr on xllock's stderr, so stdout
     // stays one JSON document.
@@ -167,7 +169,7 @@ fn run_child(args: RunArgs, started: Instant) -> Result<Output, Failure> {
     Ok(run_json(finished))
 }
 
-fn run_json(f: Finished) -> Output {
+pub(crate) fn run_json(f: Finished) -> Output {
     let (published, sha256) = match f.publication {
         Publication::Published { digest } => (true, json!(digest)),
         Publication::NoOutput => (false, Value::Null),
@@ -206,6 +208,8 @@ fn status_json(s: Status) -> Output {
         "series": series_json(&s.series),
         "members": s.members.iter().map(|m| json!({"file": m.file, "stamp": m.stamp.to_string()})).collect::<Vec<_>>(),
         "base": newest,
+        "baseSha256": s.base_digest,
+        "manualRequested": s.manual_requested,
         "lock": lock,
         "openElsewhere": s.open.iter().map(|m| json!({"file": m.file, "owner": m.owner})).collect::<Vec<_>>(),
         "ambiguousLatest": ambiguous,
@@ -252,11 +256,15 @@ fn opt_path(p: Option<&Path>) -> Value {
 
 /// A rule-crate error as a contract failure, with what the caller needs in
 /// `error.details`.
-fn failure(e: &Error) -> Failure {
+pub(crate) fn failure(e: &Error) -> Failure {
     let details = match e {
         Error::Locked { waited, holder } => json!({"waitedMs": millis(*waited), "holder": holder}),
-        Error::BaseMoved { expected, base, publications } => {
-            json!({"expected": expected, "base": base, "publications": publications})
+        Error::BaseMoved { expected, base, publications, changed_bytes } => {
+            let mut details = json!({"expected": expected, "base": base, "publications": publications});
+            if *changed_bytes {
+                details["bytesChanged"] = json!(true);
+            }
+            details
         }
         Error::OpenElsewhere { open } => {
             json!({"open": open.iter().map(|m| json!({"file": m.file, "owner": m.owner})).collect::<Vec<_>>()})
@@ -286,9 +294,13 @@ fn failure(e: &Error) -> Failure {
         Error::PublishFailed { staged, output, cause } => {
             let still_running = match cause {
                 PublishBlock::StillRunning { pids } => json!(pids),
-                PublishBlock::Io(_) => json!([]),
+                PublishBlock::Io(_) | PublishBlock::Conflict(_) => json!([]),
             };
-            json!({"staged": path(staged), "output": path(output), "stillRunning": still_running})
+            let mut details = json!({"staged": path(staged), "output": path(output), "stillRunning": still_running});
+            if let PublishBlock::Conflict(reason) = cause {
+                details["conflict"] = json!(reason);
+            }
+            details
         }
         Error::ReservedName { name } => json!({"name": name}),
         Error::InvalidBase { base } => json!({"base": base}),
