@@ -43,7 +43,12 @@ pub fn run(path: &Path) -> Result<Output, Failure> {
     let request = Manual::reserve(path).map_err(|e| failure(&e))?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        // .NET Framework can prefix redirected stdin with a UTF-8 BOM
+        // when the inherited console uses code page 65001.
+        for (index, mut line) in std::io::stdin().lock().lines().map_while(Result::ok).enumerate() {
+            if index == 0 && line.starts_with('\u{feff}') {
+                line.remove(0);
+            }
             if tx.send(line).is_err() {
                 break;
             }

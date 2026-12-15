@@ -160,6 +160,9 @@ internal sealed class UiTests : Launcher.IDesktop
     {
         try
         {
+            // Exercise the .NET Framework writer's UTF-8 preamble on
+            // redirected stdin even on a machine with a legacy code page.
+            Console.InputEncoding = System.Text.Encoding.UTF8;
             var test = new UiTests();
             var close = new ExcelSession.CloseState { Closing = true };
             close.StillOpen(test);

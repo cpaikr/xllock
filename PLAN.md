@@ -628,6 +628,13 @@ Decisions and checks on 2026-12-15:
   21 cases. Logs are under `.tmp/release-31336/`. The release build goes
   to `target/publish/0.2.1/`. Verify the candidate and public downloads
   against the tagged source using the [release runbook](docs/release.md).
+- The first GitHub candidate (3117e8b) exposed a UTF-8 console preamble
+  on the first command in the launcher pipe. Reproduced locally with
+  UTF-8 input. Accept the initial BOM and exercise this in the UI test.
+- The M7 isolated desktop Excel check under `.tmp/release-31336/isolated/`
+  opened and published a new .xlsx, opened the older selection read-only
+  and kept Save As separate. All four recorded test PIDs exited. The
+  harness supplied the button choices and quit only empty test instances.
 - Unverified in real Explorer: settings placement, activation through the
   default association, and forwarding to Excel via App Paths. Use trusted
   local folders only. After release, verify on a consenting test account,
