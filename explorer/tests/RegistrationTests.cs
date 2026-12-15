@@ -10,6 +10,8 @@ internal static class RegistrationTests
     const string Root = @"Software\Classes\SystemFileAssociations\";
     const string Verb = @"\shell\xllock.edit";
     const string Command = Verb + @"\command";
+    const string Activity = @"\shell\xllock.activity";
+    const string Mute = @"Software\xllock\MuteWaitNotices";
 
     sealed class Fake : Registration.IKeys
     {
@@ -69,7 +71,7 @@ internal static class RegistrationTests
 
     static void CheckInstalled(Fake store)
     {
-        Assert(store.Keys.Count == 6);
+        Assert(store.Keys.Count == 12);
         foreach (string ext in new[] { ".xlsx", ".xlsm", ".xlsb" })
         {
             var label = store.Read(Root + ext + Verb);
@@ -77,6 +79,10 @@ internal static class RegistrationTests
                    label["MultiSelectModel"] == "Single" && label["NeverDefault"] == "");
             var action = store.Read(Root + ext + Command);
             Assert(action.Count == 1 && action[""] == "\"" + Launcher + "\" --edit \"%1\"");
+            var activity = store.Read(Root + ext + Activity);
+            Assert(activity["MUIVerb"] == "xllock 작업 현황" && activity["MultiSelectModel"] == "Single" &&
+                activity["NeverDefault"] == "");
+            Assert(store.Read(Root + ext + Activity + @"\command")[""] == "\"" + Launcher + "\" --activity \"%1\"");
         }
     }
 
@@ -96,29 +102,59 @@ internal static class RegistrationTests
         Assert(Registration.InstalledLauncher(store) == null);
         Registration.Apply(store, Launcher, false, false);
         Assert(store.Keys.Count == 0);
-        using (var settings = new Settings(CheckState.Unchecked, CheckState.Unchecked, CheckState.Unchecked,
-            (menu, app, explore) => Registration.Apply(store, Launcher, menu, app, explore)))
+        Assert(!Registration.UpgradeMenu(store, Launcher));
+        using (var settings = new Settings(CheckState.Unchecked, CheckState.Unchecked, CheckState.Unchecked, true,
+            (menu, app, explore, notices) => Registration.Apply(store, Launcher, menu, app, explore, notices)))
         {
             var checks = settings.Controls.OfType<CheckBox>().ToArray();
-            Assert(checks.Length == 3 && checks.All(c => !c.Checked));
+            var notifications = checks.Single(c => c.Text.Contains("알림"));
+            Assert(checks.Length == 4 && notifications.Checked && !notifications.Enabled);
             checks.Single(c => c.Text.Contains("둘러보기")).Checked = true;
+            Assert(!notifications.Enabled);
+            checks.Single(c => c.Text.Contains("작업 현황")).Checked = true;
+            Assert(notifications.Enabled);
             Assert(settings.Controls.OfType<Button>().Single(c => c.Text == "적용").Enabled);
             Assert(store.Keys.Count == 0);
         }
         // Every mutation can fail, even after a key was created.
-        for (int i = 1; i <= 36; i++)
+        for (int i = 1; i <= 49; i++)
         {
             store.FailAt = i;
-            Reject<IOException>(() => Registration.Apply(store, Launcher, true, true, true));
+            Reject<IOException>(() => Registration.Apply(store, Launcher, true, true, true, false));
             Assert(store.Keys.Count == 0);
         }
         Registration.Apply(store, Launcher, true, null);
         Assert(Registration.InstalledLauncher(store) == Launcher);
         CheckInstalled(store);
+        // Old installations have only edit. Preserve ownership, user
+        // preferences and rollback if upgrading one of the extensions fails.
+        foreach (string ext in new[] { ".xlsx", ".xlsm", ".xlsb" })
+        {
+            store.Keys.Remove(Root + ext + Activity + @"\command");
+            store.Keys.Remove(Root + ext + Activity);
+        }
+        using (var settings = new Settings(CheckState.Indeterminate, CheckState.Unchecked, CheckState.Unchecked, false,
+            (menu, app, explore, notices) => { throw new Exception("Applied without consent"); }))
+        {
+            var checks = settings.Controls.OfType<CheckBox>();
+            Assert(checks.Single(c => c.Text.Contains("작업 현황")).CheckState == CheckState.Checked);
+            Assert(!checks.Single(c => c.Text.Contains("알림")).Checked);
+            Assert(settings.Controls.OfType<Button>().Single(c => c.Text == "적용").Enabled);
+        }
+        Registration.Apply(store, Launcher, null, null, null, false);
+        Assert(store.Read(Mute)[""] == "1");
+        Reject<InvalidOperationException>(() => Registration.UpgradeMenu(store, Launcher + ".other"));
+        store.FailAt = 5;
+        Reject<IOException>(() => Registration.UpgradeMenu(store, Launcher));
+        Assert(store.Keys.Count == 7);
+        Assert(Registration.UpgradeMenu(store, Launcher) && Registration.UpgradeMenu(store, Launcher));
+        Assert(store.Read(Mute)[""] == "1");
+        Registration.Apply(store, Launcher, null, null, null, true);
+        CheckInstalled(store);
         // Existing edit-only installs can add and remove viewing separately.
         const string view = @"\shell\xllock.explore";
         Registration.Apply(store, Launcher, null, null, true);
-        Assert(store.Keys.Count == 12);
+        Assert(store.Keys.Count == 18);
         foreach (string ext in new[] { ".xlsx", ".xlsm", ".xlsb" })
         {
             var label = store.Read(Root + ext + view);
@@ -148,29 +184,30 @@ internal static class RegistrationTests
         CheckInstalled(store);
         store.Keys.Remove(Root + ".xlsm" + Command);
         store.Keys.Remove(Root + ".xlsm" + Verb);
+        Reject<InvalidOperationException>(() => Registration.UpgradeMenu(store, Launcher));
         store.FailAt = 4;
         Reject<IOException>(() => Registration.Apply(store, Launcher, true, null));
-        Assert(store.Keys.Count == 4);
+        Assert(store.Keys.Count == 10);
         Registration.Apply(store, Launcher, true, null);
         CheckInstalled(store);
         Registration.Apply(store, Launcher, null, true);
-        Assert(store.Keys.Count == 13);
+        Assert(store.Keys.Count == 19);
         Assert(Registration.InstalledLauncher(store) == Launcher);
         var cmd = store.Read(Root + ".xlsx" + Command);
         string original = cmd[""];
         cmd[""] = original.Replace("My Tools", "Other");
         Reject<InvalidOperationException>(() => Registration.InstalledLauncher(store));
         cmd[""] = original;
-        for (int i = 1; i <= 13; i++)
+        for (int i = 1; i <= 19; i++)
         {
             store.FailAt = i;
             Reject<IOException>(() => Registration.Apply(store, Launcher, false, false));
-            Assert(store.Keys.Count == 13);
+            Assert(store.Keys.Count == 19);
             Registration.Apply(store, Launcher, true, true);
         }
         store.Default = ".xlsb";
         Reject<InvalidOperationException>(() => Registration.Apply(store, Launcher, false, false));
-        Assert(store.Keys.Count == 13);
+        Assert(store.Keys.Count == 19);
         Registration.Apply(store, Launcher, false, null);
         Assert(store.Keys.Count == 7);
         Assert(Registration.InstalledLauncher(store) == Launcher);

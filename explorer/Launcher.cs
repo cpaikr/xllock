@@ -16,6 +16,11 @@ internal sealed class Launcher : IDisposable
         public string label { get; set; }
         public string message { get; set; }
         public string startedAt { get; set; }
+        public bool manual { get; set; }
+        public string runId { get; set; }
+        public string @base { get; set; }
+        public string output { get; set; }
+        public string staged { get; set; }
     }
 
     internal sealed class Turn
@@ -69,12 +74,14 @@ internal sealed class Launcher : IDisposable
     }
 
     readonly Process broker;
+    readonly string cliDirectory;
     readonly Task<string> response;
     readonly JavaScriptSerializer json = new JavaScriptSerializer();
 
     internal Launcher(string path, string dir = null)
     {
         if (dir == null) dir = AppDomain.CurrentDomain.BaseDirectory;
+        cliDirectory = dir;
         broker = Process.Start(new ProcessStartInfo(Path.Combine(dir, "xllock.exe"),
             "manual --series \"" + path + "\"") {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir,
@@ -208,13 +215,14 @@ internal sealed class Launcher : IDisposable
                 turn.sha256, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal enum Route { Edit, Open, Explore }
+    internal enum Route { Edit, Open, Explore, Activity }
 
     internal static string Selection(string[] args, out Route action)
     {
         if (args.Length == 1 || (args.Length == 2 && args[0] == "--open")) action = Route.Open;
         else if (args.Length == 2 && args[0] == "--edit") action = Route.Edit;
         else if (args.Length == 2 && args[0] == "--explore") action = Route.Explore;
+        else if (args.Length == 2 && args[0] == "--activity") action = Route.Activity;
         else throw new ArgumentException("탐색기에서 파일 하나를 선택하세요.");
         string path = Path.GetFullPath(args[args.Length - 1]);
         string ext = Path.GetExtension(path).ToLowerInvariant();
@@ -240,7 +248,13 @@ internal sealed class Launcher : IDisposable
         }
         string launcher = Bootstrap.Install(true);
         if (launcher == null) return;
-        using (var client = new Launcher(path, Path.GetDirectoryName(launcher)))
+        string directory = Path.GetDirectoryName(launcher);
+        if (action == Route.Activity)
+        {
+            Activity.Show(directory, path);
+            return;
+        }
+        using (var client = new Launcher(path, directory))
             client.Run(path, desktop(client), action == Route.Open);
     }
 
@@ -248,9 +262,11 @@ internal sealed class Launcher : IDisposable
     static int Main(string[] args)
     {
         bool check = args.Length == 1 && args[0] == "--check";
+        bool upgrade = args.Length == 1 && args[0] == "--upgrade-menu";
         try
         {
             if (check) { Registration.CheckCli(Application.StartupPath); return 0; }
+            if (upgrade) { Registration.UpgradeMenu(Application.ExecutablePath); return 0; }
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -270,12 +286,13 @@ internal sealed class Launcher : IDisposable
                 if (installed != null) Registration.Configure(installed);
                 return 0;
             }
-            OpenDocument(args, client => new Desktop(() => client != null && !client.broker.HasExited));
+            OpenDocument(args, client => new Desktop(() => client != null && !client.broker.HasExited,
+                client == null ? null : client.cliDirectory));
             return 0;
         }
         catch (Exception e)
         {
-            if (!check) MessageBox.Show(e.Message, "xllock", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!check && !upgrade) MessageBox.Show(e.Message, "xllock", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
     }
