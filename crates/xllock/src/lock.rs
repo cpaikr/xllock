@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::{activity, run::EditMessage, series::SeriesRef};
+
 /// How often a busy lock is retried.
 pub const POLL: Duration = Duration::from_millis(100);
 
@@ -27,19 +29,38 @@ impl SeriesLock {
     /// Takes the lock, retrying every [`POLL`] for up to `wait`. `Ok(None)`
     /// when another process still holds it after `wait`.
     pub fn acquire(path: &Path, wait: Duration) -> std::io::Result<Option<Self>> {
-        Self::retry(path, wait, || Ok(true))
+        Self::retry(path, wait, || Ok(true), || None)
     }
 
     /// Check for a reservation *after* taking the writer lock, on every
     /// attempt. The successful test is the admission point. A person
     /// registering later waits for this writer, but no queued writer can
     /// slip past a registered request. Never sleep holding the writer lock.
-    pub(crate) fn writer(path: &Path, manual: &Path, wait: Duration) -> std::io::Result<Option<Self>> {
-        Self::retry(path, wait, || Ok(!Self::is_held(manual)?))
+    pub(crate) fn writer(
+        series: &SeriesRef,
+        wait: Duration,
+        label: Option<&str>,
+        message: &EditMessage,
+    ) -> std::io::Result<Option<Self>> {
+        let manual = series.manual_path();
+        // Register only on actual contention. The handle dies before the
+        // caller starts its turn, including on errors and timeout.
+        Self::retry(
+            &series.lock_path(),
+            wait,
+            || Ok(!Self::is_held(&manual)?),
+            || activity::register(series, label, message).ok(),
+        )
     }
 
-    fn retry(path: &Path, wait: Duration, admit: impl Fn() -> std::io::Result<bool>) -> std::io::Result<Option<Self>> {
+    fn retry(
+        path: &Path,
+        wait: Duration,
+        admit: impl Fn() -> std::io::Result<bool>,
+        register: impl FnOnce() -> Option<File>,
+    ) -> std::io::Result<Option<Self>> {
         let file = open_lock_file(path)?;
+        let registration = std::cell::LazyCell::new(register);
         // A wait too long to represent is no deadline at all.
         let deadline = Instant::now().checked_add(wait);
         #[cfg(debug_assertions)]
@@ -56,11 +77,11 @@ impl SeriesLock {
                 eprintln!("waiting");
             }
             let now = Instant::now();
-            match deadline {
-                Some(deadline) if now >= deadline => return Ok(None),
-                Some(deadline) => std::thread::sleep(POLL.min(deadline - now)),
-                None => std::thread::sleep(POLL),
+            if deadline.is_some_and(|limit| now >= limit) {
+                return Ok(None);
             }
+            std::cell::LazyCell::force(&registration);
+            std::thread::sleep(deadline.map_or(POLL, |limit| POLL.min(limit - now)));
         }
     }
 
@@ -88,6 +109,9 @@ impl SeriesLock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HolderRecord {
+    /// Set by the manual protocol only. Labels are caller-supplied.
+    #[serde(default)]
+    pub manual: bool,
     /// The caller's `--holder` label.
     pub label: Option<String>,
     /// Absent on holders running a version before 0.2.0.

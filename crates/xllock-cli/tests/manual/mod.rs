@@ -1,6 +1,9 @@
 use super::*;
 use std::io::{BufRead as _, BufReader, Write as _};
 
+mod activity;
+mod indicator;
+
 const NAME: &str = "리드 (Q3)_261201_0900.xlsb";
 
 #[test]

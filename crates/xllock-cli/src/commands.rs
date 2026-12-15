@@ -29,6 +29,20 @@ pub fn run(command: Command, started: Instant) -> Result<Output, Failure> {
         Command::Run(args) => run_child(args, started),
         Command::Manual(args) => crate::manual::run(&args.series),
         Command::Status(args) => xllock::status::status(&args.series).map(status_json).map_err(|e| failure(&e)),
+        Command::Activity(args) => {
+            xllock::activity::snapshot(&args.series).as_ref().map(activity_json).map_err(failure)
+        }
+        Command::Wait(args) => {
+            let message = edit_message(&args.message, "wait")?;
+            let base = xllock::activity::wait(
+                &args.series,
+                Duration::from_secs(args.timeout),
+                args.holder.as_deref(),
+                &message,
+            )
+            .map_err(|e| failure(&e))?;
+            Ok(Output { result: json!({"base": base, "waitedMs": millis(started.elapsed())}), warnings: vec![] })
+        }
         Command::Audit(args) => {
             let root = args.root.unwrap_or_else(|| PathBuf::from("."));
             let limits = Limits { max_depth: Limits::DEFAULT_DEPTH, deadline: None };
@@ -136,10 +150,14 @@ fn run_contained(command: &mut Process, outer: &win32job::Job, files: [&Path; 2]
     }
 }
 
+fn edit_message(text: &str, command: &str) -> Result<xllock::run::EditMessage, Failure> {
+    text.parse().map_err(|reason| {
+        Failure::usage(format!("invalid --message: {reason}"), format!("run `xllock {command} --help` for options"))
+    })
+}
+
 fn run_child(args: RunArgs, started: Instant) -> Result<Output, Failure> {
-    let message = args.message.parse().map_err(|reason| {
-        Failure::usage(format!("invalid --message: {reason}"), "run `xllock run --help` for options".to_owned())
-    })?;
+    let message = edit_message(&args.message, "run")?;
     let outer = join_kill_on_close_job()?;
     let request = Request {
         series: args.series,
@@ -193,11 +211,28 @@ pub(crate) fn run_json(f: Finished) -> Output {
     Output { result, warnings: f.notices.into_iter().map(Warning::from).collect() }
 }
 
-fn status_json(s: Status) -> Output {
-    let lock = match &s.lock {
+fn lock_json(lock: &LockState) -> Value {
+    match lock {
         LockState::Free => json!({"held": false}),
         LockState::Held { holder } => json!({"held": true, "holder": holder}),
-    };
+    }
+}
+
+fn activity_json(s: &xllock::activity::Snapshot) -> Output {
+    Output {
+        result: json!({
+            "series": series_json(&s.series),
+            "base": s.base,
+            "stagingDir": s.series.staging_dir(),
+            "manualRequested": s.manual_requested,
+            "lock": lock_json(&s.lock),
+            "waiters": s.waiters
+        }),
+        warnings: vec![],
+    }
+}
+
+fn status_json(s: Status) -> Output {
     let newest = s.newest().file.clone();
     let ambiguous = if s.duplicates_of_newest.is_empty() {
         Value::Null
@@ -210,7 +245,8 @@ fn status_json(s: Status) -> Output {
         "base": newest,
         "baseSha256": s.base_digest,
         "manualRequested": s.manual_requested,
-        "lock": lock,
+        "lock": lock_json(&s.lock),
+        "waiters": xllock::activity::waiters(&s.series),
         "openElsewhere": s.open.iter().map(|m| json!({"file": m.file, "owner": m.owner})).collect::<Vec<_>>(),
         "ambiguousLatest": ambiguous,
         "staged": s.staged.iter().map(|p| path(p)).collect::<Vec<_>>(),

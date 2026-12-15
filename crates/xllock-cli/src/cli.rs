@@ -11,7 +11,8 @@ Lead_261210_1600.xlsx and Lead_261210_2042.xlsx. Name it by any version.
 
 Typical flow:
   1. xllock status --series Lead_261210_1600.xlsx
-  2. xllock run --series Lead_261210_1600.xlsx --expect-base Lead_261210_1600.xlsx
+  2. If busy, use xllock wait, then read status and the latest version again.
+  3. xllock run --series Lead_261210_1600.xlsx --expect-base Lead_261210_1600.xlsx
        --expect-base-sha256 <baseSha256> --message \"Update WACC inputs\" -- <command> [args...]
 
 Saved outside xllock: xllock audit lists them; xllock hook is the check for
@@ -120,6 +121,12 @@ pub enum Command {
     Manual(StatusArgs),
     /// Report the series: versions, holder, open files, leftovers, ledger.
     Status(StatusArgs),
+    /// Show the current holder, waiters and newest name without opening workbooks.
+    Activity(StatusArgs),
+    /// Wait for the writer and any Explorer request to finish. Return the
+    /// latest name without reserving a turn. Recheck status and read the
+    /// latest workbook before planning. Timeout returns locked.
+    Wait(WaitArgs),
     /// List the managed series under a folder and versions saved outside
     /// xllock.
     #[command(after_help = AUDIT_AFTER)]
@@ -139,6 +146,8 @@ impl Command {
             Self::Run(_) => "run",
             Self::Manual(_) => "manual",
             Self::Status(_) => "status",
+            Self::Wait(_) => "wait",
+            Self::Activity(_) => "activity",
             Self::Audit(_) => "audit",
             Self::Hook => "hook",
             Self::Upgrade(_) => "upgrade",
@@ -183,6 +192,22 @@ pub struct RunArgs {
     /// The command to run, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct WaitArgs {
+    /// Path of any version of the series.
+    #[arg(long, value_name = "PATH")]
+    pub series: PathBuf,
+    /// Seconds before returning locked. Zero checks once.
+    #[arg(long, value_name = "SECONDS", default_value_t = 3600)]
+    pub timeout: u64,
+    /// Who is waiting, e.g. Codex or Claude.
+    #[arg(long, value_name = "LABEL")]
+    pub holder: Option<String>,
+    /// One line shown to other users. Omit sensitive information.
+    #[arg(long, value_name = "TEXT")]
+    pub message: String,
 }
 
 #[derive(Debug, Args)]

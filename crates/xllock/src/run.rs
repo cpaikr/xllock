@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::digest::Digest;
 use crate::error::{ChildFailure, Error, NoSeriesReason, PublishBlock, PublishedEdit};
+use crate::indicator::Editor;
 use crate::ledger::{self, Entry, HeldBy, Line, Outcome, Refusal, Refused, RefusedOutcome, millis};
 use crate::lock::{HolderFile, HolderRecord, SeriesLock};
 use crate::series::{SeriesRef, Version};
@@ -17,7 +18,7 @@ use crate::{Notice, duplicates_of, open_members, unrecorded_newest};
 
 /// A writer supplies the intended edit before attempting the lock.
 #[derive(Debug, Clone)]
-pub struct EditMessage(String);
+pub struct EditMessage(pub(crate) String);
 
 impl std::str::FromStr for EditMessage {
     type Err = &'static str;
@@ -60,7 +61,8 @@ pub struct Prepared {
     started: Instant,
     waited: Duration,
     notices: Vec<Notice>,
-    // Dropped in this order: the record goes before the lock is released.
+    // Both signs of activity go before the lock is released.
+    indicator: Option<File>,
     holder_file: HolderFile,
     lock: SeriesLock,
 }
@@ -163,8 +165,8 @@ pub fn begin(request: &Request) -> Result<Prepared, Error> {
 
     let wait_started = Instant::now();
     let lock_path = series.lock_path();
-    let Some(lock) =
-        SeriesLock::writer(&lock_path, &series.manual_path(), request.wait).map_err(Error::io("lock", &lock_path))?
+    let Some(lock) = SeriesLock::writer(&series, request.wait, request.holder.as_deref(), &request.message)
+        .map_err(Error::io("lock", &lock_path))?
     else {
         let waited = wait_started.elapsed();
         let holder = SeriesLock::is_held(&lock_path)
@@ -174,7 +176,7 @@ pub fn begin(request: &Request) -> Result<Prepared, Error> {
         record_refusal(&series, request, waited, Refused::Locked { held_by: holder.as_ref().map(HeldBy::from) });
         return Err(Error::Locked { waited, holder: holder.map(Box::new) });
     };
-    prepare(series, request, lock, wait_started.elapsed())
+    prepare(series, request, lock, wait_started.elapsed(), Editor::Cli)
 }
 
 /// A process-scoped request, independent of the current writer. The
@@ -216,11 +218,17 @@ impl Manual {
                 holder: HolderRecord::read(&self.series.holder_path()).map(Box::new),
             }
         })?;
-        prepare(self.series.clone(), &self.request, lock, self.request.started.elapsed())
+        prepare(self.series.clone(), &self.request, lock, self.request.started.elapsed(), Editor::Explorer)
     }
 }
 
-fn prepare(series: SeriesRef, request: &Request, lock: SeriesLock, waited: Duration) -> Result<Prepared, Error> {
+fn prepare(
+    series: SeriesRef,
+    request: &Request,
+    lock: SeriesLock,
+    waited: Duration,
+    editor: Editor,
+) -> Result<Prepared, Error> {
     let chosen = request.base.as_deref().map(file_name);
     let now = jiff::Zoned::now();
 
@@ -245,6 +253,7 @@ fn prepare(series: SeriesRef, request: &Request, lock: SeriesLock, waited: Durat
     let run_id = format!("{}-{:03}-{}", now.strftime("%Y%m%d-%H%M%S"), now.millisecond(), std::process::id());
     let staged = series.staging_dir().join(&run_id).join(&output);
     let record = HolderRecord {
+        manual: matches!(editor, Editor::Explorer),
         label: request.holder.clone(),
         message: Some(request.message.0.clone()),
         pid: std::process::id(),
@@ -319,7 +328,20 @@ fn prepare(series: SeriesRef, request: &Request, lock: SeriesLock, waited: Durat
     std::fs::create_dir(run_dir).map_err(Error::io("create", run_dir))?;
 
     let started = request.started;
-    Ok(Prepared { series, record, base_digest, members, modified, started, waited, notices, holder_file, lock })
+    let indicator = editor.show(&series, &record);
+    Ok(Prepared {
+        series,
+        record,
+        base_digest,
+        members,
+        modified,
+        started,
+        waited,
+        notices,
+        indicator,
+        holder_file,
+        lock,
+    })
 }
 
 // A concurrent status hash can briefly share a member. Retry only
@@ -504,7 +526,8 @@ impl Prepared {
                 .collect(),
             _ => Vec::new(),
         };
-        let Self { series, record, base_digest, waited, mut notices, holder_file, lock, .. } = self;
+        let Self { series, record, base_digest, waited, mut notices, indicator, holder_file, lock, .. } = self;
+        drop(indicator);
         drop(holder_file);
         drop(lock);
 
