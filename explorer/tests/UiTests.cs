@@ -10,6 +10,7 @@ internal sealed class UiTests : Launcher.IDesktop
     FileStream external;
     string mode;
     int opens;
+    int saveAsNotices;
     Action<string> viewing;
 
     // Substitute for Excel's late-bound automation objects.
@@ -116,12 +117,15 @@ internal sealed class UiTests : Launcher.IDesktop
         return path;
     }
 
-    public void Notify(string text) { Check(!String.IsNullOrEmpty(text)); }
+    public void Warn(string text) { throw new Exception("Unexpected warning: " + text); }
+
+    public void SavedAs() { saveAsNotices++; }
 
     void Exercise(string action)
     {
         mode = action;
         opens = 0;
+        saveAsNotices = 0;
         bool busy = action == "read" || action == "cancel" || action == "wait" || action == "busyRead";
         bool open = action.StartsWith("old") || action == "busyRead" || action == "wait" || action == "current";
         string pick = mode == "current" ? latest : selected;
@@ -132,6 +136,8 @@ internal sealed class UiTests : Launcher.IDesktop
             catch (IOException e) { if (mode != "unavailable" || !e.Message.Contains("Excel unavailable")) throw; }
         }
         Check(opens == (action == "cancel" || action == "oldCancel" ? 0 : 1));
+        Check(saveAsNotices == (action == "saveAs" ? 1 : 0));
+        if (action == "saveAs") Check(File.ReadAllText(Path.Combine(dir, "separate.xlsm")) == "separate");
         Check(File.ReadAllText(latest) == "v2" && File.ReadAllText(selected) == "v1");
         var versions = Directory.GetFiles(dir,"가상_*.xlsm");
         Check(versions.Length == (action == "wait" ? 3 : 2));
@@ -224,6 +230,22 @@ internal sealed class UiTests : Launcher.IDesktop
     [DllImport("ole32.dll")]
     static extern int CoRegisterMessageFilter(IOleMessageFilter filter, out IOleMessageFilter previous);
 
+    [DllImport("user32.dll")]
+    static extern int GetWindowLong(IntPtr window, int index);
+
+    static void CheckSaveAsNotice()
+    {
+        using (var notice = new Desktop.SaveAsNotice())
+        {
+            // Even creating the handle can activate a topmost form before it is shown.
+            bool activated = false;
+            notice.Activated += delegate { activated = true; };
+            const int GWL_EXSTYLE = -20, WS_EX_NOACTIVATE = 0x08000000;
+            Check((GetWindowLong(notice.Handle, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0);
+            Check(!activated && !notice.ShowInTaskbar);
+        }
+    }
+
     void StartupFailures()
     {
         Check(ExcelRetry.RetryDelay(1, 9800) == 200 && ExcelRetry.RetryDelay(2, 9801) == -1);
@@ -278,6 +300,7 @@ internal sealed class UiTests : Launcher.IDesktop
             Console.InputEncoding = System.Text.Encoding.UTF8;
             var test = new UiTests();
             test.StartupFailures();
+            CheckSaveAsNotice();
             var close = new ExcelSession.CloseState { Closing = true };
             close.StillOpen(test);
             Check(close.Confirm());

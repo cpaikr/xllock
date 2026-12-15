@@ -44,7 +44,8 @@ Every run of the **Release** workflow, candidate or tagged:
    bundled installer, checks the separate launcher checksum and tests
    the installed CLI including compatibility with manual editing. The
    [standalone test](../explorer/tests/BootstrapTests.cs) loads the actual
-   GUI asset from a renamed copy, exercises its installer in a scratch
+   GUI asset from a renamed copy, checks its embedded workbook icon,
+   exercises its installer in a scratch
    folder and compares the CLI with the archive installation;
 4. checks the bundle with
    [`scripts/complete-github-release.ps1`](../scripts/complete-github-release.ps1)
@@ -174,9 +175,9 @@ can still change releases by hand.
 Build and certify a bundle, then check it as the workflow does:
 
 ```powershell
-pwsh -NoProfile -File .\scripts\publish.ps1 0.2.4
+pwsh -NoProfile -File .\scripts\publish.ps1 0.2.5
 pwsh -NoProfile -File .\scripts\complete-github-release.ps1 -VerifyOnly `
-  -Directory target\publish\0.2.4 -Version 0.2.4 -Sha (git rev-parse HEAD)
+  -Directory target\publish\0.2.5 -Version 0.2.5 -Sha (git rev-parse HEAD)
 ```
 
 Exercise the publisher on hand-made bundles and a fake `gh`, without

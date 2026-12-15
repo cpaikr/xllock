@@ -763,10 +763,45 @@ the previous filter and keep tracking if OLE refuses restoration.
   and `.tmp/excel-rejection/original-0.2.3.exe`. Both report 0.2.3.
   A reinstall from the public release replaces the local fix.
 
-Release v0.2.4 from the tested commit following the [runbook](docs/release.md).
-Verify the candidate and public assets against that commit and the local
-bundle in `target/publish/0.2.4/` against its manifest. Check the failed
-step and code if the error recurs.
+GitHub published v0.2.4. Check the failed step and code if the error recurs.
+
+### Explorer save notifications (v0.2.5)
+
+On 2026-12-15 the launcher test reproduced the modal after Save As.
+Normal publication now finishes silently. Save As releases the request
+before showing a three-second notice. Warnings still require acknowledgment.
+The CLI and file handling are unchanged.
+
+- UI and standalone setup tests passed with the installed 0.2.3 CLI and
+  the repository's 0.2.4 release CLI. Registration tests passed. An isolated
+  Windows desktop probe reproduced focus theft with Form.TopMost. The
+  corrected notice left the test window active and closed in 3.09 seconds.
+  See `.tmp/save-notice/Probe.cs`, `probe.log` and `notice.png` in that folder.
+  This check used the actual launcher UI without Excel.
+- Replaced only the registered local launcher using the installed CLI
+  as its embedded payload. Verified both hashes and installed `--check`.
+  The build and previous launcher are `.tmp/save-notice/xllock-explorer.exe`
+  and `.tmp/save-notice/original-0.2.3.exe`. Both report 0.2.3. Reinstalling
+  a public build without this change will replace the local fix.
+  The full Excel flow remains unverified for these notifications.
+
+### Explorer workbook icon (v0.2.5)
+
+The launcher now embeds the green workbook and gold padlock at ten sizes
+from 16 to 256 pixels. The standalone test rejected the old generic icon
+and passed with the local 0.2.3 and repository 0.2.4 builds.
+
+Installed `.tmp/icon/xllock-explorer.exe` locally with the 0.2.3 CLI and
+the save notification changes. The previous build is
+`.tmp/icon/previous-launcher.exe`. Installed `--check` passed.
+After a shell refresh, `SHGetFileInfo` returned the new small and large
+icons for `.xlsx` and unchanged Excel icons for `.xlsm` and `.xlsb`.
+No registration or default selection changed. The probe, before and
+after images and icon drawing source are in `.tmp/icon/`.
+
+Certify the v0.2.5 bundle in `target/publish/0.2.5/` and the candidate
+following the [runbook](docs/release.md). Verify the public assets
+against the tagged commit before installing the released pair locally.
 
 ## Open decisions
 

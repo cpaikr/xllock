@@ -37,8 +37,8 @@ hook that runs after every shell command in an agent session: it prints
 nothing when all is well and reports each new stray version once, on
 stderr with exit status 2, so the session that saved it can redo the write.
 
-Windows x64 **0.2.4** adds retries for busy Excel sessions to the
-[single Explorer download](#edit-from-explorer).
+Windows x64 **0.2.5** adds a workbook icon and quieter save notifications
+to the [single Explorer download](#edit-from-explorer).
 Version 0.2.1 introduced Explorer editing,
 manual priority, a final publication check and same-name edit detection.
 Use the matching [agent skill](skills/xllock) and update **all** writers.
@@ -76,6 +76,8 @@ the design as built.
   [Windows Default Apps](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-apps-settings).
   Click **Windows 기본 앱 열기** and choose xllock for each desired extension.
   This applies to every file with that extension for your Windows account.
+  The gold padlock on the workbook icon identifies
+  xllock as the default app. It does not indicate an active edit lock.
   Double-clicking an unstamped local workbook opens it normally in Excel
   without locking or versioning. For an older stamped file, choose
   **최신본 편집** or **선택한 파일 읽기 전용** to inspect that exact version.
@@ -109,6 +111,10 @@ before moving or deleting the launcher.
    A changed file saved with **Save As** belongs at the chosen destination.
    It becomes the next base only if it is the newest eligible series member.
    Never overwrite an existing version. Use Ctrl+S for normal handoff.
+
+In Explorer **0.2.5**, a normal save and close finishes
+silently. Closing after Save As shows a three-second notice in the lower
+right without taking focus. Warnings and errors still require acknowledgment.
 
 For stamped files the launcher disables automatic link updates and requests
 macro disabling on open. Excel 4.0 macros may still prompt.

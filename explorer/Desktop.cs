@@ -180,7 +180,7 @@ internal sealed class Desktop : Launcher.IDesktop
                     if (!readOnly && !lost && !reserved())
                     {
                         lost = true;
-                        Notify("편집 예약이 끊겨 자동 게시가 중단됐습니다. 작업 사본을 저장하고 닫은 뒤 최신본과 비교하세요.\n" + path);
+                        Warn("편집 예약이 끊겨 자동 게시가 중단됐습니다. 작업 사본을 저장하고 닫은 뒤 최신본과 비교하세요.\n" + path);
                     }
                     try { closed = excel.Closed(); }
                     catch (Exception e) { failure = e; }
@@ -196,8 +196,57 @@ internal sealed class Desktop : Launcher.IDesktop
         }
     }
 
-    public void Notify(string text)
+    internal sealed class SaveAsNotice : Form
     {
-        MessageBox.Show(text, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                // Form.TopMost activates the window during handle creation on .NET Framework.
+                const int WS_EX_TOPMOST = 0x00000008, WS_EX_NOACTIVATE = 0x08000000;
+                var parameters = base.CreateParams;
+                parameters.ExStyle |= WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+                return parameters;
+            }
+        }
+
+        internal SaveAsNotice()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Color.FromArgb(18, 87, 65);
+            Controls.Add(new Label {
+                AutoSize = true, Padding = new Padding(18, 14, 18, 14),
+                Font = new Font("Malgun Gothic", 11), ForeColor = Color.White,
+                Text = "다른 이름으로 저장했습니다.\n기존 작업 사본은 새 버전으로 등록하지 않았습니다."
+            });
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            ClientSize = Controls[0].PreferredSize;
+            var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+            Location = new Point(area.Right - Width - 16, area.Bottom - Height - 16);
+        }
+    }
+
+    public void SavedAs()
+    {
+        using (var notice = new SaveAsNotice())
+        using (var timer = new Timer { Interval = 3000 })
+        {
+            notice.Shown += delegate { timer.Start(); };
+            timer.Tick += delegate { notice.Close(); };
+            Application.Run(notice);
+        }
+    }
+
+    public void Warn(string text)
+    {
+        MessageBox.Show(text, Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 }

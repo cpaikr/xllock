@@ -25,7 +25,6 @@ internal sealed class Launcher : IDisposable
         public string open { get; set; }
         public string @base { get; set; }
         public string staged { get; set; }
-        public string output { get; set; }
         public string sha256 { get; set; }
     }
 
@@ -65,7 +64,8 @@ internal sealed class Launcher : IDisposable
         string Older(string selected, string latest);
         void Ordinary(string path);
         string Open(string selected, string basis, string path, bool readOnly);
-        void Notify(string text);
+        void SavedAs();
+        void Warn(string text);
     }
 
     readonly Process broker;
@@ -120,7 +120,7 @@ internal sealed class Launcher : IDisposable
         }
         foreach (Failure warning in reply.warnings)
             if (warning.code == "ledger_not_written" || warning.code == "newer_version_exists")
-                ui.Notify("저장 결과를 확인하세요.\n" + warning.message);
+                ui.Warn("저장 결과를 확인하세요.\n" + warning.message);
         return reply.result;
     }
 
@@ -168,9 +168,7 @@ internal sealed class Launcher : IDisposable
             if (!String.Equals(lastPath, turn.staged, StringComparison.OrdinalIgnoreCase))
             {
                 DisposeRequest();
-                ui.Notify("다른 이름으로 저장했습니다. 같은 시리즈에서 가장 최신인 파일만 다음 편집에 반영됩니다.\n" +
-                    "작업 사본은 게시하지 않았습니다.\n" +
-                    lastPath + "\n기존 작업 사본\n" + turn.staged);
+                ui.SavedAs();
                 return;
             }
             if (Unchanged(turn))
@@ -182,7 +180,6 @@ internal sealed class Launcher : IDisposable
             Result result = Complete(ui);
             if (result.output == null || !result.output.published)
                 throw new IOException("저장한 버전을 확인하지 못했습니다.");
-            ui.Notify("새 버전을 저장했습니다.\n" + turn.output);
         }
         catch (Exception e)
         {

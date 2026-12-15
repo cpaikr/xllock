@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -136,13 +137,27 @@ internal static class BootstrapTests
         Check(destination(custom.Gui, registered.Gui, standard.Dir, alternate.Dir) == registered.Dir, "lost registered bin");
     }
 
-    static void Run(string launcher, string cli)
+    static void CheckIcon(string path)
+    {
+        using (var embedded = Icon.ExtractAssociatedIcon(Source))
+        using (var expected = new Icon(path, embedded.Size))
+        using (var actual = embedded.ToBitmap())
+        using (var reference = expected.ToBitmap())
+        {
+            for (int y = 0; y < actual.Height; y++)
+                for (int x = 0; x < actual.Width; x++)
+                    Check(actual.GetPixel(x, y) == reference.GetPixel(x, y), "wrong Explorer icon");
+        }
+    }
+
+    static void Run(string launcher, string cli, string icon)
     {
         var version = VersionOf(cli);
         var hash = Hash(cli);
         var launcherHash = Hash(launcher);
         var downloads = Directory.CreateDirectory(Path.GetDirectoryName(Source));
         File.Copy(launcher, Source);
+        CheckIcon(icon);
         var download = Assembly.Load(File.ReadAllBytes(Source));
         Destinations(download);
         var install = Method<Ensure>(download, "Ensure");
@@ -228,7 +243,7 @@ internal static class BootstrapTests
     {
         try
         {
-            Run(args[0], args[1]);
+            Run(args[0], args[1], args[2]);
             Console.WriteLine("Standalone install, receipt, repeat, upgrade, rollback and repair passed.");
             return 0;
         }

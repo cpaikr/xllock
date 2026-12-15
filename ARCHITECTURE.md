@@ -1,8 +1,7 @@
 # Architecture
 
-**Status: Explorer retries rejected startup calls in v0.2.4.
-The CLI process and
-upgrade contracts are unchanged.**
+**Status: Explorer v0.2.5 adds the workbook icon and quieter save
+notifications. The CLI process and upgrade contracts are unchanged.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
@@ -93,8 +92,12 @@ root folder under the system temp folder and nothing else.
 ## Explorer and `xllock manual`
 
 The separate [launcher](explorer/Launcher.cs) is a Windows GUI built with
-the desktop .NET Framework compiler. Its resources include the CLI and
-license. With no arguments [setup](explorer/Bootstrap.cs) resolves the
+the desktop .NET Framework compiler. Its resources include the CLI,
+license and [workbook icon](explorer/xllock.ico). The build embeds the
+icon with [Win32Icon](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/compiler-options/resources#win32icon).
+Windows resolved the registered open command's executable as the icon
+source for `.xlsx` without a separate `DefaultIcon` key.
+With no arguments [setup](explorer/Bootstrap.cs) resolves the
 registered launcher, a managed custom installation running in place,
 then the standard or alternate managed location described in the
 [installation guide](README.md#edit-from-explorer). For a fresh install
@@ -196,9 +199,15 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    destination stays where the person saved it. It joins the series only
    by the normal filename rule. The launcher cancels publication of the
    intermediate copy. It also cancels unchanged copies. Unpublished
-   staging files remain recoverable, including unchanged copies.
+   staging files remain recoverable, including unchanged copies. After
+   releasing the reservation on Save As, the launcher shows a three-second
+   notice without activating the window. Setting Form.TopMost during
+   creation activated the notice despite
+   [ShowWithoutActivation](https://learn.microsoft.com/en-us/dotnet/api/system.windows.forms.form.showwithoutactivation?view=netframework-4.8.1)
+   in a Windows test. The form sets both extended styles at creation instead.
 6. For a saved edit, `closed` on stdin runs the same publication checks
-   and ledger path as a successful child. The holder is Explorer and
+   and ledger path as a successful child. A confirmed publication finishes
+   silently unless a warning requires attention. The holder is Explorer and
    `childMs` measures the interactive turn. The result has the run shape.
    Other successful results are `state: cancelled` or `state: read` with
    `path`. A lost launcher pipe releases the locks without publishing.
