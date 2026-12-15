@@ -11,9 +11,11 @@
 #[cfg(not(windows))]
 compile_error!("xllock supports Windows only: it relies on Windows sharing modes and mandatory file locks");
 
+pub mod activity;
 pub mod audit;
 pub mod digest;
 pub mod error;
+mod indicator;
 pub mod ledger;
 pub mod lock;
 pub mod probe;

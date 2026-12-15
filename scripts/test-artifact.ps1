@@ -240,6 +240,12 @@ try {
     [System.IO.File]::WriteAllText($base, 'placeholder')
 
     $status = Invoke-XlLock $executable 0 @('status', '--series', $base)
+    $activity = Invoke-XlLock $executable 0 @('activity', '--series', $base)
+    $idle = Invoke-XlLock $executable 0 @('wait', '--series', $base, '--timeout', '0', '--message', 'Check availability')
+    if ($activity.result.lock.held -or $activity.result.waiters.Count -or
+        $activity.result.base -cne $status.result.base -or $idle.result.base -cne $status.result.base) {
+        throw 'Expected idle activity and immediate admission for the installed CLI.'
+    }
     if (-not $status.ok -or $status.result.base -cne 'Lead_261210_1600.xlsx' -or $status.metadata.version -cne $Version) {
         throw "Unexpected status document: $($status | ConvertTo-Json -Depth 6 -Compress)"
     }

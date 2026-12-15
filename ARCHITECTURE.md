@@ -1,7 +1,7 @@
 # Architecture
 
-**Status: Explorer v0.2.5 adds the workbook icon and quieter save
-notifications. The CLI process and upgrade contracts are unchanged.**
+**Status: 0.2.6 adds Explorer activity, temporary edit indicators,
+wait notifications and two additive CLI commands.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
@@ -31,7 +31,10 @@ explorer/ ────────── manual / pipes ───► process con
     [digest.rs](crates/xllock/src/digest.rs): the ledger and SHA-256;
   - [run.rs](crates/xllock/src/run.rs): `begin` (steps 1-5 below) and
     `Prepared::finish` (steps 7-8), which bracket the child;
-  - [status.rs](crates/xllock/src/status.rs): `status`;
+  - [status.rs](crates/xllock/src/status.rs): `status`,
+    [activity.rs](crates/xllock/src/activity.rs): `activity`, `wait`
+    and live registrations, [indicator.rs](crates/xllock/src/indicator.rs):
+    temporary folder indicators;
   - [audit.rs](crates/xllock/src/audit.rs): the bounded walk for managed
     series and the unrecorded-member rule `audit` and `hook` share;
   - [error.rs](crates/xllock/src/error.rs): one error enum whose variants
@@ -55,8 +58,8 @@ output from the staging folder into the series folder. The child command
 edits the workbook however it likes (a hidden Excel instance, openpyxl,
 anything).
 
-`run`, `manual`, `status`, `audit` and `hook` never make a network
-request or check for releases. Only `xllock upgrade` contacts `github.com`,
+`run`, `manual`, `status`, `activity`, `wait`, `audit` and `hook` never make
+a network request or check for releases. Only `xllock upgrade` contacts GitHub,
 and it changes only xllock's own installation folder, never a workbook or
 `.xllock/`. `audit` writes nothing; `hook` writes one small cache file per
 root folder under the system temp folder and nothing else.
@@ -116,7 +119,7 @@ The CLI archive still contains just one executable.
 The [settings window](explorer/Settings.cs) uses the stable installation
 path even while running from Downloads. Each Windows user can independently
 register the single-selection, non-default verbs `xllock.edit` and
-`xllock.explore` under
+`xllock.activity` together, and `xllock.explore` independently under
 `HKCU\Software\Classes\SystemFileAssociations\.<ext>\shell`.
 A separate option registers `xllock.Workbook` with a quoted open command,
 `Software\xllock\Capabilities` and one named value in
@@ -129,6 +132,18 @@ across all keys before writing, quotes both the executable and `%1`, and
 undoes failed changes in reverse order. An interrupted update can leave
 partial keys. Foreign or incomplete pairs require inspection. No setting
 changes on build, CLI install, upgrade, `--check` or normal launch.
+
+Applying the edit option repairs an older edit-only installation. For
+scripted updates, the installed launcher accepts `--upgrade-menu` to add
+activity to its own complete edit registration, leaving an absent menu
+alone. Both setup and `--check` require manual and activity CLI support.
+[Activity](explorer/Activity.cs) refreshes the selected series without
+opening Excel. [WaitNotices](explorer/WaitNotices.cs) checks for changes
+under `.xllock/waiters` during writable sessions, then queries the CLI
+asynchronously. A new group of wait IDs for that edit gets one passive
+notice. Mute under `HKCU\Software\xllock\MuteWaitNotices` via Settings.
+Losing the reservation stops notices. Notification failure never decides
+whether to publish.
 
 The browse menu uses `--explore <path>`. After local path and extension
 checks it opens the existing selection via the checked read-only Excel
@@ -352,7 +367,8 @@ invocation by `run` and `status`.
 - **Lock.** An exclusive operating-system file lock on
   `.xllock/<series>.lock` (std `File::try_lock`, no `unsafe`). The operating
   system releases it when the holder dies. The file has no content.
-- **Holder record.** `.xllock/<series>.holder.json`: label (`--holder`),
+- **Holder record.** `.xllock/<series>.holder.json`: `manual` (true for the
+  Explorer protocol since 0.2.6), label (`--holder`),
   message (`--message`, absent on older writers),
   pid, run id, start time, base, output, and staged path. Written after the
   lock is taken and removed before it is released. It is a separate file
@@ -427,11 +443,43 @@ and two harnesses would then not see the same lock.
   machines is not covered, and a folder synced by a client such as OneDrive
   is an open decision in [PLAN.md](PLAN.md).
 
+## Visible activity and waiting
+
+After checks pass, `manual` and `run` attempt to create a text indicator
+beside the workbooks. Its name uses the proposed output stem and
+`[편집중 - 사용자]`, `Codex`, `Claude` or `CLI` (including the extension
+for xlsb and xlsm). Never copy arbitrary labels or messages into it.
+Only the private staged file receives workbook data. The indicator uses
+create-new and delete-on-close. The writer drops it before releasing
+the lock. A conflicting file is untouched. Missing or lingering indicators
+do not govern admission, publication, version selection or recovery.
+
+`xllock activity --series <path>` reports `series`, `base` (newest name),
+`lock`, `manualRequested`, `stagingDir` and `waiters` without probing or
+hashing workbooks. This is an advisory snapshot, as is `status`.
+
+`xllock wait --series <path> --message <text> [--holder <label>]`
+uses the same 100 ms retry and Explorer priority as `run`. It returns
+`base` and `waitedMs` after observing the latest filename under the lock.
+It runs no child, writes no ledger and releases the lock before responding.
+The default `--timeout` is 3600 seconds. Zero tries once. Timeout returns
+`locked`. Callers must still check status, reread, replan and guard the
+actual edit. No FIFO guarantee or host session wake-up is implied.
+
+On contention both commands attempt one delete-on-close registration
+at `.xllock/waiters/<pid>-<timestamp>.json`. The registration lasts
+through the retry loop. Readers filter by series key, filename and
+live sharing restrictions, ignoring incomplete or copied files. Skip
+redirected coordination directories for registration and discovery.
+Discovery is best effort. Entries are ordered by start time and carry
+`label`, `message`, `pid`, `startedAt` and a wait-specific `runId`.
+
 ## `xllock status`
 
 `xllock status --series <path of any version>` reports the members and the
 newest, its `baseSha256` (null when held unreadably), `manualRequested`
-(waiting or editing), the lock (`held` and the holder while held), members open
+(waiting or editing), `waiters`, the lock (`held` and the holder while
+held), members open
 elsewhere with their owners, the ambiguous-latest condition, staged outputs
 of this series (regular files only) left by runs other than one holding the
 lock before or after the staging scan, and the last 10 ledger entries. When

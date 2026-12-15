@@ -116,7 +116,7 @@ pub fn status(path: &Path) -> Result<Status, Error> {
     })
 }
 
-fn lock_state(series: &SeriesRef) -> Result<LockState, Error> {
+pub(crate) fn lock_state(series: &SeriesRef) -> Result<LockState, Error> {
     let lock_path = series.lock_path();
     Ok(if SeriesLock::is_held(&lock_path).map_err(Error::io("check", &lock_path))? {
         LockState::Held { holder: HolderRecord::read(&series.holder_path()) }

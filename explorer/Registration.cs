@@ -17,6 +17,7 @@ internal static class Registration
     const string ProgId = "xllock.Workbook";
     const string Registered = @"Software\RegisteredApplications";
     const string Capabilities = @"Software\xllock\Capabilities";
+    static readonly Entry Mute = new Entry(@"Software\xllock\MuteWaitNotices", new Values { { "", "1" } });
     static readonly string[] Extensions = { ".xlsx", ".xlsm", ".xlsb" };
 
     internal interface IKeys
@@ -139,19 +140,22 @@ internal static class Registration
         return new Entry(path + @"\command", new Values { { "", "\"" + launcher + "\" " + option + " \"%1\"" } });
     }
 
-    static IEnumerable<Entry> Menu(string launcher, bool explore)
+    static IEnumerable<Entry> Menu(string launcher, string action, string caption)
     {
-        string action = explore ? "explore" : "edit";
         foreach (var ext in Extensions)
         {
             string verb = @"Software\Classes\SystemFileAssociations\" + ext + @"\shell\xllock." + action;
             yield return new Entry(verb, new Values {
-                { "MUIVerb", explore ? "xllock으로 둘러보기" : "xllock으로 편집" },
+                { "MUIVerb", caption },
                 { "MultiSelectModel", "Single" }, { "NeverDefault", "" }
             });
             yield return Command(verb, launcher, "--" + action);
         }
     }
+
+    static IEnumerable<Entry> Edit(string launcher) { return Menu(launcher, "edit", "xllock으로 편집"); }
+    static IEnumerable<Entry> Activity(string launcher) { return Menu(launcher, "activity", "xllock 작업 현황"); }
+    static IEnumerable<Entry> Explore(string launcher) { return Menu(launcher, "explore", "xllock으로 둘러보기"); }
 
     static IEnumerable<Entry> Candidate(string launcher)
     {
@@ -170,7 +174,7 @@ internal static class Registration
 
     static IEnumerable<Entry> AllEntries()
     {
-        return Menu("", false).Concat(Menu("", true)).Concat(Candidate(""));
+        return Edit("").Concat(Activity("")).Concat(Explore("")).Concat(Candidate(""));
     }
 
     static readonly HashSet<string> OwnedChildren = new HashSet<string>(AllEntries().Select(entry => entry.Path));
@@ -182,7 +186,8 @@ internal static class Registration
         return states[0] ? CheckState.Checked : CheckState.Unchecked;
     }
 
-    internal static void Apply(IKeys keys, string launcher, bool? menu, bool? candidate, bool? explore = null)
+    internal static void Apply(IKeys keys, string launcher, bool? menu, bool? candidate, bool? explore = null,
+                               bool? notices = null)
     {
         if (launcher.Contains("%"))
             throw new InvalidOperationException("실행기를 % 문자가 없는 폴더에 두세요.");
@@ -198,9 +203,10 @@ internal static class Registration
                 else actions.Add(undo => entry.Remove(keys, undo));
             }
         };
-        plan(Menu(launcher, false), menu);
-        plan(Menu(launcher, true), explore);
+        plan(Edit(launcher).Concat(Activity(launcher)), menu);
+        plan(Explore(launcher), explore);
         plan(Candidate(launcher), candidate);
+        plan(new[] { Mute }, !notices);
         if (candidate == false)
         {
             var defaults = Extensions.Where(keys.IsDefault).ToArray();
@@ -226,7 +232,13 @@ internal static class Registration
 
     internal static void CheckCli(string directory)
     {
-        var start = new ProcessStartInfo(Path.Combine(directory, "xllock.exe"), "manual --help") {
+        CheckCommand(directory, "manual");
+        CheckCommand(directory, "activity");
+    }
+
+    static void CheckCommand(string directory, string command)
+    {
+        var start = new ProcessStartInfo(Path.Combine(directory, "xllock.exe"), command + " --help") {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
         };
         if (File.Exists(start.FileName))
@@ -238,11 +250,40 @@ internal static class Registration
                 if (process.WaitForExit(10000) && process.ExitCode == 0 && help.Result.Contains("--series")) return;
             }
         }
-        throw new InvalidOperationException("수동 편집을 지원하는 xllock.exe를 실행기와 같은 폴더에 두세요.");
+        throw new InvalidOperationException("편집과 작업 현황을 지원하는 xllock.exe를 실행기와 같은 폴더에 두세요.");
     }
 
     [DllImport("shell32.dll")]
     static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+
+    internal static bool NoticesEnabled()
+    {
+        // A damaged or unreadable optional setting must not interrupt an edit.
+        try { return !Mute.Exists(new UserKeys()); }
+        catch (Exception) { return false; }
+    }
+
+    internal static void UpgradeMenu(string path)
+    {
+        CheckCli(Path.GetDirectoryName(path));
+        bool created;
+        using (var mutex = new Mutex(false, @"Local\xllock.explorer.configure", out created))
+        {
+            if (!created) throw new InvalidOperationException("설정 변경 중입니다.");
+            if (UpgradeMenu(new UserKeys(), path))
+                SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    // Upgrade only a complete, existing edit menu for this installation.
+    internal static bool UpgradeMenu(IKeys keys, string path)
+    {
+        var edit = State(keys, Edit(path));
+        if (edit == CheckState.Unchecked) return false;
+        if (edit != CheckState.Checked) throw Conflict(path);
+        Apply(keys, path, true, null);
+        return true;
+    }
 
     internal static string InstalledLauncher()
     {
@@ -279,13 +320,13 @@ internal static class Registration
         {
             if (!created) throw new InvalidOperationException("다른 창에서 설정을 변경하고 있습니다.");
             var keys = new UserKeys();
-            using (var dialog = new Settings(State(keys, Menu(path, false)), State(keys, Candidate(path)),
-                State(keys, Menu(path, true)), (menu, candidate, explore) => {
+            using (var dialog = new Settings(State(keys, Edit(path).Concat(Activity(path))), State(keys, Candidate(path)),
+                State(keys, Explore(path)), !Mute.Exists(keys), (menu, candidate, explore, notices) => {
                 if (removalOnly && (menu == true || candidate == true || explore == true))
                     throw new InvalidOperationException("기존 설정만 해제할 수 있습니다.");
                 if (menu == true || candidate == true)
                     CheckCli(Path.GetDirectoryName(path));
-                Apply(keys, path, menu, candidate, explore);
+                Apply(keys, path, menu, candidate, explore, notices);
                 SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED
             }, removalOnly))
                 dialog.ShowDialog();

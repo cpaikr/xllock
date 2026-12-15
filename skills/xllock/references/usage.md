@@ -19,10 +19,25 @@ later. You never choose the output name; read it from
 `xllock status --series <path>` changes nothing and holds the lock only for
 an instant. Its `result` has `members` (oldest to newest), `base` (the
 newest), `baseSha256` (null when unreadable), `manualRequested` (waiting
-or editing), `lock` (`held`, and `holder` while held), `openElsewhere`,
-`ambiguousLatest`, `staged` (outputs left by failed runs), and the last 10
+or editing), `lock` (`held`, and `holder` while held), `waiters` (from 0.2.6),
+`openElsewhere`, `ambiguousLatest`, `staged` (inactive copies, including
+unchanged and interrupted edits), and the last 10
 `ledger` entries. It fails only with `no_series`, `invalid_invocation`, or
 `io_error`.
+
+## Activity and waiting (0.2.6)
+
+`xllock activity --series <path>` returns the newest name, current
+xllock holder, manual request, waiters and staging directory without
+opening workbooks. Treat the visible `[편집중 - …].txt` marker and these
+snapshots as advisory. Never use the marker or a staged workbook as a base.
+
+`xllock wait --series <path> --holder <label> --message <text>`
+waits for xllock writers and Explorer requests. The timeout defaults to
+3600 seconds. Use `--timeout 0` to check once. Success returns `base` and
+`waitedMs`. No child runs and no turn is reserved. An ordinary Excel open
+can still block a later `run`. Both `wait` and contended `run` show their
+labels and messages to the person editing. Registration order is informational.
 
 ## `run`
 

@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -10,23 +9,22 @@ internal sealed class Desktop : Launcher.IDesktop
 {
     const string Title = "xllock으로 편집";
     readonly Func<bool> reserved;
+    readonly string directory;
 
-    internal Desktop(Func<bool> reserved) { this.reserved = reserved; }
+    internal Desktop(Func<bool> reserved, string directory)
+    {
+        this.reserved = reserved;
+        this.directory = directory;
+    }
 
     internal static string Description(Launcher.Turn busy, DateTimeOffset now)
     {
         if (busy.open != null) return "다른 프로그램에서 열려 있습니다.\n" + busy.open;
         var h = busy.holder;
         if (h == null) return "다른 작업이 진행 중입니다.";
-        DateTimeOffset start;
-        string elapsed = "";
-        if (DateTimeOffset.TryParse(h.startedAt, CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal, out start))
-        {
-            TimeSpan delta = now > start ? now - start : TimeSpan.Zero;
-            elapsed = String.Format("   {0}분 {1}초 경과", (int)delta.TotalMinutes, delta.Seconds);
-        }
-        return (h.label ?? "다른 작업") + elapsed + "\n" + (h.message ?? "편집 내용이 표시되지 않았습니다.");
+        string elapsed = Activity.Elapsed(h, now);
+        return Activity.Name(h) + (elapsed == "" ? "" : "   " + elapsed + " 경과") +
+            "\n" + (h.message ?? "편집 내용이 표시되지 않았습니다.");
     }
 
     internal static Form Panel(string heading, string detail)
@@ -163,6 +161,7 @@ internal sealed class Desktop : Launcher.IDesktop
             dialog.Refresh();
             using (var excel = new ExcelSession(path, readOnly))
             using (var timer = new Timer { Interval = 600 })
+            using (var notices = readOnly || !Registration.NoticesEnabled() ? null : new WaitNotices(directory, selected, path))
             {
                 dialog.Controls["title"].Text = readOnly ? "읽기 전용으로 열었습니다" : "Excel에서 편집 중입니다";
                 if (excel.PersonalUnavailable)
@@ -180,12 +179,17 @@ internal sealed class Desktop : Launcher.IDesktop
                     if (!readOnly && !lost && !reserved())
                     {
                         lost = true;
+                        if (notices != null) notices.Dispose();
                         Warn("편집 예약이 끊겨 자동 게시가 중단됐습니다. 작업 사본을 저장하고 닫은 뒤 최신본과 비교하세요.\n" + path);
                     }
                     try { closed = excel.Closed(); }
                     catch (Exception e) { failure = e; }
                     if (closed || failure != null) { dialog.Close(); Application.ExitThread(); }
-                    else timer.Start();
+                    else
+                    {
+                        if (notices != null && !lost) notices.Tick();
+                        timer.Start();
+                    }
                 };
                 timer.Start();
                 Application.Run();
@@ -196,7 +200,7 @@ internal sealed class Desktop : Launcher.IDesktop
         }
     }
 
-    internal sealed class SaveAsNotice : Form
+    internal sealed class Notice : Form
     {
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -212,16 +216,23 @@ internal sealed class Desktop : Launcher.IDesktop
             }
         }
 
-        internal SaveAsNotice()
+        internal Notice(string message)
         {
+            // A notice expires independently of Excel's polling timer and
+            // continues to do so even inside a modal warning's message loop.
+            var lifetime = new Timer { Interval = 3000 };
+            lifetime.Tick += delegate { Close(); };
+            HandleCreated += delegate { lifetime.Start(); };
+            Disposed += delegate { lifetime.Dispose(); };
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             BackColor = Color.FromArgb(18, 87, 65);
             Controls.Add(new Label {
-                AutoSize = true, Padding = new Padding(18, 14, 18, 14),
+                AutoSize = true, Padding = new Padding(18, 14, 18, 14), UseMnemonic = false,
+                MaximumSize = new Size(480, 150), AutoEllipsis = true,
                 Font = new Font("Malgun Gothic", 11), ForeColor = Color.White,
-                Text = "다른 이름으로 저장했습니다.\n기존 작업 사본은 새 버전으로 등록하지 않았습니다."
+                Text = message
             });
         }
 
@@ -236,13 +247,8 @@ internal sealed class Desktop : Launcher.IDesktop
 
     public void SavedAs()
     {
-        using (var notice = new SaveAsNotice())
-        using (var timer = new Timer { Interval = 3000 })
-        {
-            notice.Shown += delegate { timer.Start(); };
-            timer.Tick += delegate { notice.Close(); };
+        using (var notice = new Notice("다른 이름으로 저장했습니다.\n기존 작업 사본은 새 버전으로 등록하지 않았습니다."))
             Application.Run(notice);
-        }
     }
 
     public void Warn(string text)

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -12,6 +13,7 @@ internal sealed class UiTests : Launcher.IDesktop
     int opens;
     int saveAsNotices;
     Action<string> viewing;
+    Process waiter;
 
     // Substitute for Excel's late-bound automation objects.
     public int AutomationSecurity { get; set; }
@@ -100,7 +102,11 @@ internal sealed class UiTests : Launcher.IDesktop
             Check(File.ReadAllText(path) == "v1");
             return path;
         }
-        if (mode == "whileEditing") Explore(selected, () => Check(File.ReadAllText(selected) == "v1"));
+        if (mode == "whileEditing")
+        {
+            Explore(selected, () => Check(File.ReadAllText(selected) == "v1"));
+            CheckActivity(path);
+        }
         Check(selection == (mode == "current" || mode == "whileEditing" ? latest : selected) && basis == latest);
         Check(readOnly == (mode == "read") && readOnly == (path == basis));
         using (var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
@@ -166,6 +172,11 @@ internal sealed class UiTests : Launcher.IDesktop
     void ExploreRoutes()
     {
         string locks = Path.Combine(dir, ".xllock");
+        Launcher.Route action;
+        Check(Launcher.Selection(new[] { "--activity", selected }, out action) == selected && action == Launcher.Route.Activity);
+        var idle = Activity.Read(AppDomain.CurrentDomain.BaseDirectory, selected);
+        Check(!idle.@lock.held && !idle.manualRequested && idle.waiters.Length == 0);
+        Check(idle.@base == Path.GetFileName(latest) && Activity.Staging(selected, idle) == null);
         Explore(selected, () => Check(!Directory.Exists(locks)));
         Explore(latest, () => Check(!Directory.Exists(locks)));
         Check(!Directory.Exists(locks));
@@ -176,14 +187,55 @@ internal sealed class UiTests : Launcher.IDesktop
         Check(!Directory.Exists(locks));
         // A viewer must get in while another manual request already owns
         // both locks, and a new editor must get in while viewing.
-        using (var active = new Launcher(latest))
+        try
         {
-            mode = "whileEditing";
-            active.Run(latest, this);
+            using (var active = new Launcher(latest))
+            {
+                mode = "whileEditing";
+                active.Run(latest, this);
+            }
+            Check(waiter.WaitForExit(10000) && waiter.ExitCode == 0);
         }
+        finally { if (waiter != null) waiter.Dispose(); }
+        var done = Activity.Read(AppDomain.CurrentDomain.BaseDirectory, latest);
+        Check(!done.@lock.held && !done.manualRequested && done.waiters.Length == 0);
         Check(opens == 1);
         Explore(latest, () => Exercise("current"));
         opens = 0;
+    }
+
+    void CheckActivity(string staged)
+    {
+        string bin = AppDomain.CurrentDomain.BaseDirectory;
+        waiter = Process.Start(new ProcessStartInfo(Path.Combine(bin, "xllock.exe"),
+            "wait --series \"" + selected + "\" --holder \"Claude Code\" --message \"예상 매출 수정\" --timeout 15") {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+        });
+        var elapsed = Stopwatch.StartNew();
+        Activity.Snapshot snapshot;
+        do
+        {
+            System.Threading.Thread.Sleep(50);
+            snapshot = Activity.Read(bin, selected);
+        } while (snapshot.waiters.Length == 0 && elapsed.ElapsedMilliseconds < 8000 && !waiter.HasExited);
+        Check(snapshot.@lock.held && snapshot.manualRequested && snapshot.@lock.holder.manual);
+        Check(snapshot.waiters.Length == 1 && snapshot.waiters[0].label == "Claude Code");
+        Check(Activity.Heading(snapshot, DateTimeOffset.Now).Contains("사용자 편집 중"));
+        Check(Activity.Details(snapshot).Contains(Path.GetFileName(latest)) && Activity.Details(snapshot).Contains(Path.GetFileName(staged)));
+        Check(Activity.Staging(selected, snapshot) == Path.Combine(dir, ".xllock", "staging"));
+        snapshot.stagingDir = dir;
+        Check(Activity.Staging(selected, snapshot) == null);
+        using (var notices = new WaitNotices(bin, selected, staged))
+        {
+            string message = notices.Message(snapshot);
+            Check(message.Contains("Claude Code") && message.Contains("예상 매출 수정") && message.Contains(Path.GetFileName(staged)));
+            Check(notices.Message(snapshot) == null);
+            snapshot.waiters = new[] { snapshot.waiters[0], new Launcher.Holder { label = "Codex", runId = "new" } };
+            Check(notices.Message(snapshot).Contains("Codex"));
+            snapshot.@lock.holder.staged = "other";
+            snapshot.waiters[1].runId = "next";
+            Check(notices.Message(snapshot) == null);
+        }
     }
 
     void Routes()
@@ -195,6 +247,8 @@ internal sealed class UiTests : Launcher.IDesktop
             string path = Path.Combine(dir, "일반 & 검토" + ext);
             File.WriteAllText(path, "ordinary");
             Explore(path, () => Check(File.ReadAllText(path) == "ordinary"));
+            try { Activity.Read(AppDomain.CurrentDomain.BaseDirectory, path); throw new Exception("accepted unstamped activity"); }
+            catch (ArgumentException error) { Check(error.Message.Contains("날짜")); }
             Check(Launcher.Selection(new[] { "--open", path }, out route) == path && route == Launcher.Route.Open);
             Check(Launcher.Selection(new[] { path }, out route) == path && route == Launcher.Route.Open);
             var command = Desktop.ExcelCommand(@"C:\Office\EXCEL.EXE", path);
@@ -233,9 +287,9 @@ internal sealed class UiTests : Launcher.IDesktop
     [DllImport("user32.dll")]
     static extern int GetWindowLong(IntPtr window, int index);
 
-    static void CheckSaveAsNotice()
+    static void CheckNotice()
     {
-        using (var notice = new Desktop.SaveAsNotice())
+        using (var notice = new Desktop.Notice("Claude Code 편집 대기 중\nA & B"))
         {
             // Even creating the handle can activate a topmost form before it is shown.
             bool activated = false;
@@ -243,6 +297,15 @@ internal sealed class UiTests : Launcher.IDesktop
             const int GWL_EXSTYLE = -20, WS_EX_NOACTIVATE = 0x08000000;
             Check((GetWindowLong(notice.Handle, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0);
             Check(!activated && !notice.ShowInTaskbar);
+            // Stop all external polling as on reservation loss. The notice
+            // must still expire, without showing any form during the test.
+            var elapsed = Stopwatch.StartNew();
+            while (!notice.IsDisposed && elapsed.ElapsedMilliseconds < 8000)
+            {
+                System.Windows.Forms.Application.DoEvents();
+                System.Threading.Thread.Sleep(20);
+            }
+            Check(notice.IsDisposed && !activated);
         }
     }
 
@@ -300,7 +363,7 @@ internal sealed class UiTests : Launcher.IDesktop
             Console.InputEncoding = System.Text.Encoding.UTF8;
             var test = new UiTests();
             test.StartupFailures();
-            CheckSaveAsNotice();
+            CheckNotice();
             var close = new ExcelSession.CloseState { Closing = true };
             close.StillOpen(test);
             Check(close.Confirm());
