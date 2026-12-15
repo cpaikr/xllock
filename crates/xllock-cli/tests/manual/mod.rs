@@ -101,7 +101,7 @@ fn person_precedes_two_waiting_writers_then_both_replan() {
     let snapshot = status(path);
     let a = active(&w, path);
     let queue = |label: &str| {
-        let mut child = command(
+        spawn_waiter(command(
             &[
                 "--series",
                 path,
@@ -115,14 +115,7 @@ fn person_precedes_two_waiting_writers_then_both_replan() {
                 snapshot["baseSha256"].as_str().unwrap(),
             ],
             &["exit=9"],
-        )
-        .env("XLLOCK_FIXTURE_WAITING", "1")
-        .spawn()
-        .unwrap();
-        let mut signal = String::new();
-        BufReader::new(child.stderr.as_mut().unwrap()).read_line(&mut signal).unwrap();
-        assert_eq!(signal.trim(), "waiting");
-        child
+        ))
     };
     let (mut b, mut c) = (queue("B"), queue("C"));
     let mut human = launch(path);

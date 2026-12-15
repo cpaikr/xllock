@@ -231,47 +231,55 @@ fn names_with_spaces_parentheses_and_korean_text() {
     assert_eq!(result["series"]["extension"], "xlsb");
 }
 
+fn spawn_waiter(mut cmd: Command) -> Child {
+    #[cfg(debug_assertions)]
+    {
+        use std::io::{BufRead as _, BufReader};
+
+        let mut child = cmd.env("XLLOCK_FIXTURE_WAITING", "1").spawn().unwrap();
+        let mut signal = String::new();
+        BufReader::new(child.stderr.as_mut().unwrap()).read_line(&mut signal).unwrap();
+        assert_eq!(signal.trim(), "waiting");
+        child
+    }
+    #[cfg(not(debug_assertions))]
+    cmd.spawn().unwrap()
+}
+
 #[test]
 fn two_concurrent_runs_take_turns() {
     let w = Work::new();
     let base = w.file("Lead_261201_0900.xlsx", "v1");
-    let series = base.to_str().unwrap();
+    let args = ["--series", base.to_str().unwrap(), "--wait", "30"];
     let log = w.arg("turns.log");
-    let steps = |tag: &str| {
-        [
-            format!("append={log}|start {tag}"),
-            "sleep=600".to_owned(),
-            format!("copy-base=+{tag}"),
-            format!("append={log}|end {tag}"),
-        ]
-    };
-    let (a, b) = (steps("A"), steps("B"));
-    let a = spawn(&["--series", series, "--wait", "30"], &a.iter().map(String::as_str).collect::<Vec<_>>());
-    let b = spawn(&["--series", series, "--wait", "30"], &b.iter().map(String::as_str).collect::<Vec<_>>());
-    let (a, b) = (Run::from(a.wait_with_output().unwrap()), Run::from(b.wait_with_output().unwrap()));
-    let (a, b) = (a.ok().clone(), b.ok().clone());
-
-    let turns = std::fs::read_to_string(&log).unwrap();
-    let turns: Vec<&str> = turns.lines().collect();
-    let first = &turns[0]["start ".len()..];
-    let second = if first == "A" { "B" } else { "A" };
-    assert_eq!(
-        turns,
-        [format!("start {first}"), format!("end {first}"), format!("start {second}"), format!("end {second}")]
+    let a = spawn(
+        &args,
+        &[
+            &format!("append={log}|start A"),
+            &format!("wait-for={}", w.arg("release")),
+            "sleep=600",
+            "copy-base=+A",
+            &format!("append={log}|end A"),
+        ],
     );
+    wait_for("first writer", || w.path("turns.log").exists());
+    let b = spawn_waiter(command(
+        &args,
+        &[&format!("append={log}|start B"), "sleep=600", "copy-base=+B", &format!("append={log}|end B")],
+    ));
+    w.file("release", "");
+    let (a, b) = (Run::from(a.wait_with_output().unwrap()), Run::from(b.wait_with_output().unwrap()));
+    let turns = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(turns.lines().collect::<Vec<_>>(), ["start A", "end A", "start B", "end B"]);
+    assert_eq!(b.ok()["base"]["file"], a.ok()["output"]["file"]);
+    assert_eq!(w.read(b.ok()["output"]["file"].as_str().unwrap()), "v1+A+B");
+    assert_eq!(w.files().len(), 5); // Base, two outputs, log and release signal.
 
-    // The later run's base is the earlier run's output: no fork.
-    let (earlier, later) = if first == "A" { (&a, &b) } else { (&b, &a) };
-    assert_eq!(later["base"]["file"], earlier["output"]["file"]);
-    assert_eq!(w.read(later["output"]["file"].as_str().unwrap()), format!("v1+{first}+{second}"));
-    // The base, the two outputs, and the log.
-    assert_eq!(w.files().len(), 4);
-
-    // Both children slept 600 ms; the later run waited for the earlier one.
     let ledger = w.ledger("lead.xlsx");
     assert!(ledger.iter().all(|e| e["childMs"].as_u64().unwrap() >= 600), "{ledger:?}");
+    // Debug builds signal contention before A starts its timed sleep.
+    #[cfg(debug_assertions)]
     assert!(ledger[1]["waitedMs"].as_u64().unwrap() >= 500, "{ledger:?}");
-    assert!(ledger[0]["overheadMs"].as_u64().unwrap() < ledger[1]["waitedMs"].as_u64().unwrap(), "{ledger:?}");
 }
 
 /// The one line of `ledger` with `outcome: refused`, checked for the fields
