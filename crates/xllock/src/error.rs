@@ -56,6 +56,17 @@ pub enum ChildFailure {
     NotStarted { source: std::io::Error },
 }
 
+/// A recorded publication between the expected and resolved versions.
+/// The message describes intent. Neither the file nor its contents have
+/// been verified at the point where the expectation check fails.
+#[derive(Debug, serde::Serialize)]
+pub struct PublishedEdit {
+    pub base: String,
+    pub output: String,
+    pub holder: Option<String>,
+    pub message: Option<String>,
+}
+
 #[derive(Debug)]
 pub enum Error {
     /// Another holder kept the lock past `--wait`.
@@ -67,6 +78,7 @@ pub enum Error {
     BaseMoved {
         expected: String,
         base: String,
+        publications: Vec<PublishedEdit>,
     },
     /// At least one member is open for editing elsewhere.
     OpenElsewhere {
@@ -189,9 +201,14 @@ impl Error {
                         None => format!("pid {}", h.pid),
                     },
                 );
-                format!("the series is locked by {who}; waited {:.1} s", waited.as_secs_f64())
+                let mut text = format!("the series is locked by {who}; waited {:.1} s", waited.as_secs_f64());
+                if let Some(edit) = holder.as_ref().and_then(|h| h.message.as_ref()) {
+                    text.push_str(". Planned edit: ");
+                    text.push_str(edit);
+                }
+                text
             }
-            Self::BaseMoved { expected, base } => format!("the resolved base is {base}, not {expected}"),
+            Self::BaseMoved { expected, base, .. } => format!("the resolved base is {base}, not {expected}"),
             Self::OpenElsewhere { open } => {
                 let files: Vec<String> = open
                     .iter()

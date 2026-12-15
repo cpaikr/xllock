@@ -206,19 +206,19 @@ try {
     }
 
     $run = Invoke-XlLock $executable 0 @(
-        'run', '--series', $base, '--expect-base', 'Lead_261210_1600.xlsx', '--',
+        'run', '--series', $base, '--expect-base', 'Lead_261210_1600.xlsx', '--message', 'Update forecast', '--',
         $windowsPowerShell, '-NoProfile', '-Command', 'Set-Content -LiteralPath $env:XLLOCK_OUTPUT -Value next'
     )
-    if (-not $run.ok -or -not $run.result.output.published -or
+    if (-not $run.ok -or -not $run.result.output.published -or $run.result.message -cne 'Update forecast' -or
         -not (Test-Path -LiteralPath $run.result.output.path -PathType Leaf)) {
         throw "Unexpected run document: $($run | ConvertTo-Json -Depth 6 -Compress)"
     }
 
     $moved = Invoke-XlLock $executable 1 @(
-        'run', '--series', $base, '--expect-base', 'Lead_261210_1600.xlsx', '--wait', '0', '--',
+        'run', '--series', $base, '--expect-base', 'Lead_261210_1600.xlsx', '--wait', '0', '--message', 'Edit inputs', '--',
         $windowsPowerShell, '-NoProfile', '-Command', 'exit 0'
     )
-    if ($moved.error.code -cne 'base_moved') {
+    if ($moved.error.code -cne 'base_moved' -or $moved.error.details.publications[0].message -cne 'Update forecast') {
         throw "Expected base_moved, got: $($moved | ConvertTo-Json -Depth 6 -Compress)"
     }
 

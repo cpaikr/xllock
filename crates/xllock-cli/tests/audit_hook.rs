@@ -102,7 +102,16 @@ impl Hook {
 
 fn publish(series: &Path) -> String {
     let out = Command::new(XLLOCK)
-        .args(["run", "--series", series.to_str().unwrap(), "--", CHILD, "copy-base=+a"])
+        .args([
+            "run",
+            "--series",
+            series.to_str().unwrap(),
+            "--message",
+            "Update forecast",
+            "--",
+            CHILD,
+            "copy-base=+a",
+        ])
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -156,7 +165,7 @@ fn audit_lists_managed_series_and_what_was_saved_outside_xllock() {
     w.file("failed/Plan_991201_0900.xlsx", "v2");
     let out = Command::new(XLLOCK)
         .args(["run", "--series", w.root().join("failed/Plan_261201_0900.xlsx").to_str().unwrap()])
-        .args(["--", CHILD, "exit=3"])
+        .args(["--message", "Update forecast", "--", CHILD, "exit=3"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));

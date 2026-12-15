@@ -136,6 +136,9 @@ fn run_contained(command: &mut Process, outer: &win32job::Job, files: [&Path; 2]
 }
 
 fn run_child(args: RunArgs, started: Instant) -> Result<Output, Failure> {
+    let message = args.message.parse().map_err(|reason| {
+        Failure::usage(format!("invalid --message: {reason}"), "run `xllock run --help` for options".to_owned())
+    })?;
     let outer = join_kill_on_close_job()?;
     let request = Request {
         series: args.series,
@@ -143,6 +146,7 @@ fn run_child(args: RunArgs, started: Instant) -> Result<Output, Failure> {
         base: args.base,
         wait: Duration::from_secs(args.wait),
         holder: args.holder,
+        message,
         started,
     };
     let prepared = xllock::run::begin(request).map_err(|e| failure(&e))?;
@@ -173,6 +177,7 @@ fn run_json(f: Finished) -> Output {
         "series": series_json(&f.series),
         "runId": r.run_id,
         "holder": r.label,
+        "message": r.message,
         "base": {"file": r.base, "path": path(&f.series.dir().join(&r.base)), "sha256": f.base_digest},
         "output": {
             "file": r.output,
@@ -250,7 +255,9 @@ fn opt_path(p: Option<&Path>) -> Value {
 fn failure(e: &Error) -> Failure {
     let details = match e {
         Error::Locked { waited, holder } => json!({"waitedMs": millis(*waited), "holder": holder}),
-        Error::BaseMoved { expected, base } => json!({"expected": expected, "base": base}),
+        Error::BaseMoved { expected, base, publications } => {
+            json!({"expected": expected, "base": base, "publications": publications})
+        }
         Error::OpenElsewhere { open } => {
             json!({"open": open.iter().map(|m| json!({"file": m.file, "owner": m.owner})).collect::<Vec<_>>()})
         }

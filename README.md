@@ -12,6 +12,21 @@ It never parses, modifies, or deletes a workbook. The command it runs does
 the editing, with Excel or a file library; xllock moves the finished file
 into place under the next version's name.
 
+**From 0.2.0 (unreleased)**, every `xllock run` requires a one-line
+`--message` describing the intended edit. Add it to existing scripts
+when upgrading. Keep client names and sensitive figures out of messages.
+
+```powershell
+xllock run --series Lead_261210_1600.xlsx --expect-base Lead_261210_1600.xlsx `
+  --holder "session A" --message "Update WACC inputs and sensitivity tables" `
+  -- pwsh -File .\edit.ps1
+```
+
+Waiting writers can see the message in `status` and `locked` errors.
+The ledger retains it with the outcome. On `base_moved`, review
+`error.details.publications` for intervening writers' plans and check
+the new base before retrying. The lock still covers the whole series.
+
 A version saved without `xllock run` is still noticed. `xllock audit` lists,
 for every series under a folder that xllock has written to, the versions
 saved outside it, by name only. `xllock hook` is the same check built for a

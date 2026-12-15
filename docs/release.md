@@ -157,8 +157,9 @@ can still change releases by hand.
 Build and certify a bundle, then check it as the workflow does:
 
 ```powershell
-pwsh -NoProfile -File .\scripts\publish.ps1 0.1.2
-pwsh -NoProfile -File .\scripts\complete-github-release.ps1 -VerifyOnly -Directory target\publish\0.1.2 -Version 0.1.2 -Sha (git rev-parse HEAD)
+pwsh -NoProfile -File .\scripts\publish.ps1 0.2.0
+pwsh -NoProfile -File .\scripts\complete-github-release.ps1 -VerifyOnly `
+  -Directory target\publish\0.2.0 -Version 0.2.0 -Sha (git rev-parse HEAD)
 ```
 
 Exercise the publisher on hand-made bundles and a fake `gh`, without

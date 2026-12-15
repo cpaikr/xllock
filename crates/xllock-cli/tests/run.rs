@@ -13,6 +13,7 @@ use serde_json::Value;
 
 const XLLOCK: &str = env!("CARGO_BIN_EXE_xllock");
 const CHILD: &str = env!("CARGO_BIN_EXE_xllock-test-child");
+const EDIT: &str = "Update revenue forecasts";
 
 /// A per-test series folder under the system temp folder, removed on drop.
 struct Work(PathBuf);
@@ -103,7 +104,11 @@ impl Run {
 
 fn command(args: &[&str], steps: &[&str]) -> Command {
     let mut cmd = Command::new(XLLOCK);
-    cmd.arg("run").args(args).arg("--").arg(CHILD).args(steps);
+    cmd.arg("run").args(args);
+    if !args.contains(&"--message") {
+        cmd.args(["--message", EDIT]);
+    }
+    cmd.arg("--").arg(CHILD).args(steps);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd
 }
@@ -284,12 +289,13 @@ fn refusal<'a>(ledger: &'a [Value], code: &str) -> &'a Value {
 
 #[test]
 fn a_held_lock_is_reported_with_its_holder_and_refused_after_wait() {
+    let edit = "할인율 가정 및 민감도 수정";
     let w = Work::new();
     let base = w.file("Lead_261201_0900.xlsx", "v1");
     let series = base.to_str().unwrap();
     let (ready, release) = (w.arg("ready"), w.arg("release"));
     let holder = spawn(
-        &["--series", series, "--holder", "session A"],
+        &["--series", series, "--holder", "session A", "--message", &format!("  {edit}  ")],
         &["save=in progress", &format!("touch={ready}"), &format!("wait-for={release}"), "copy-base=+a"],
     );
     wait_for("the child to start", || Path::new(&ready).exists());
@@ -299,6 +305,7 @@ fn a_held_lock_is_reported_with_its_holder_and_refused_after_wait() {
     let h = &s["lock"]["holder"];
     assert_eq!((h["label"].as_str(), h["pid"].as_u64()), (Some("session A"), Some(u64::from(holder.id()))));
     assert_eq!(h["base"], "Lead_261201_0900.xlsx");
+    assert_eq!(h["message"], edit);
     // The running run's staged file is not a leftover.
     assert_eq!(s["staged"], serde_json::json!([]));
 
@@ -308,22 +315,27 @@ fn a_held_lock_is_reported_with_its_holder_and_refused_after_wait() {
     assert!(started.elapsed() >= Duration::from_secs(1));
     assert!(error["details"]["waitedMs"].as_u64().unwrap() >= 1000, "{error}");
     assert_eq!(error["details"]["holder"]["label"], "session A");
+    assert_eq!(error["details"]["holder"]["message"], edit);
+    assert!(error["message"].as_str().unwrap().contains(edit));
     assert!(error["message"].as_str().unwrap().contains("session A"), "{error}");
     assert!(!w.path("ran").exists());
     // Recorded without the lock, naming who held it.
     let line = refusal(&w.ledger("lead.xlsx"), "locked").clone();
     assert_eq!((line["holder"].as_str(), line["heldBy"]["label"].as_str()), (Some("session B"), Some("session A")));
     assert_eq!(line["heldBy"]["pid"].as_u64(), Some(u64::from(holder.id())));
+    assert_eq!(line["heldBy"]["message"], edit);
+    assert_eq!(line["message"], EDIT);
     assert!(line["waitedMs"].as_u64().unwrap() >= 1000, "{line}");
 
     std::fs::write(&release, "").unwrap();
     let held = Run::from(holder.wait_with_output().unwrap());
-    held.ok();
+    assert_eq!(held.ok()["message"], edit);
     let s = status(series);
     assert_eq!(s["lock"], serde_json::json!({"held": false}));
     // status lists runs only; the refusal stays in the ledger file.
     assert_eq!(s["ledger"].as_array().map(Vec::len), Some(1), "{s}");
     assert_eq!(s["ledger"][0]["outcome"], "published");
+    assert_eq!(s["ledger"][0]["message"], edit);
     assert_eq!(w.ledger("lead.xlsx").len(), 2);
 }
 
@@ -428,6 +440,55 @@ fn a_helper_still_running_after_the_wait_blocks_publishing() {
 }
 
 #[test]
+fn base_moved_lists_only_publications_after_the_expected_version_through_the_resolved_base() {
+    let w = Work::new();
+    let path = w.file("Lead_981201_0900.xlsx", "v1");
+    let series = path.to_str().unwrap();
+    let first = run(&["--series", series], &["copy-base=+a"]);
+    let expected = first.ok()["output"]["file"].as_str().unwrap();
+    let second = run(&["--series", series, "--holder", "A", "--message", "Update WACC"], &["copy-base=+b"]);
+    let middle = second.ok()["output"]["file"].as_str().unwrap();
+    // Neither failure nor no-output should take credit for the next publication.
+    run(&["--series", series, "--message", "Failed edit"], &["exit=3"]).error("child_failed");
+    run(&["--series", series, "--message", "Dry run"], &["exit=0"]).ok();
+    let third = run(&["--series", series], &["copy-base=+c"]);
+    let newest = third.ok()["output"]["file"].as_str().unwrap();
+
+    let expected_path = w.arg(&expected.to_uppercase());
+    let stale = run(&["--series", series, "--expect-base", &expected_path], &["exit=3"]);
+    let publications = &stale.error("base_moved")["details"]["publications"];
+    assert_eq!(
+        publications,
+        &serde_json::json!([
+            {"base":expected, "output":middle, "holder":"A", "message":"Update WACC"},
+            {"base":middle, "output":newest, "holder":null, "message":EDIT}
+        ])
+    );
+    // An explicit base can stop before the newest publication.
+    let limited = run(&["--series", series, "--expect-base", expected, "--base", middle], &[]);
+    assert_eq!(limited.error("base_moved")["details"]["publications"], serde_json::json!([publications[0]]));
+}
+
+#[test]
+fn base_moved_tolerates_legacy_and_unreadable_history() {
+    let w = Work::new();
+    let base = "Lead_261201_0900.xlsx";
+    let path = w.file(base, "v1");
+    let series = path.to_str().unwrap();
+    run(&["--series", series], &["copy-base=+a"]).ok();
+    let mut legacy = w.ledger("lead.xlsx").remove(0);
+    legacy.as_object_mut().unwrap().remove("message");
+    let ledger = w.file(".xllock/lead.xlsx.jsonl", &format!("{legacy}\n"));
+    let stale = || run(&["--series", series, "--expect-base", base], &["exit=3"]);
+    let r = stale();
+    let publications = &r.error("base_moved")["details"]["publications"];
+    assert_eq!(publications[0]["output"], legacy["output"]);
+    assert_eq!(publications[0].get("message"), Some(&Value::Null));
+    let _held = OpenOptions::new().read(true).share_mode(0).open(ledger).unwrap();
+    assert_eq!(stale().error("base_moved")["details"]["publications"], serde_json::json!([]));
+}
+
+#[test]
 fn a_base_other_than_the_expected_one_is_refused() {
     let w = Work::new();
     w.file("Lead_261201_0900.xlsx", "v1");
@@ -443,6 +504,7 @@ fn a_base_other_than_the_expected_one_is_refused() {
         (Some("Lead_261201_0900.xlsx"), Some("Lead_261202_0900.xlsx"))
     );
     assert!(!Path::new(&ran).exists());
+    assert_eq!(details["publications"], serde_json::json!([]));
     refusal(&w.ledger("lead.xlsx"), "base_moved");
     // A path works as well as a file name, in any case.
     let r = run(
@@ -537,7 +599,7 @@ fn a_command_that_cannot_start_is_a_child_failure() {
     let w = Work::new();
     let series = w.file("Lead_261201_0900.xlsx", "v1");
     let out = Command::new(XLLOCK)
-        .args(["run", "--series", series.to_str().unwrap(), "--", "no-such-program-for-xllock"])
+        .args(["run", "--series", series.to_str().unwrap(), "--message", EDIT, "--", "no-such-program-for-xllock"])
         .output()
         .unwrap();
     let r = Run::from(out);
@@ -612,7 +674,9 @@ fn reserved_device_names_are_refused() {
     let w = Work::new();
     for name in ["NUL", "CON", "COM1"] {
         let series = w.arg(&format!("{name}_261201_0900.xlsx"));
-        for args in [vec!["run", "--series", &series, "--", CHILD], vec!["status", "--series", &series]] {
+        for args in
+            [vec!["run", "--series", &series, "--message", EDIT, "--", CHILD], vec!["status", "--series", &series]]
+        {
             let r = xllock(&args);
             assert_eq!((r.code, r.json["error"]["code"].as_str()), (2, Some("invalid_invocation")), "{name}");
             assert_eq!(r.json["error"]["details"]["name"], name);
@@ -635,8 +699,27 @@ fn a_directory_at_the_output_path_is_not_a_staged_workbook() {
 fn a_childs_pretty_flag_is_not_xllocks() {
     // A usage error: the document stays on one line although the child's
     // arguments contain --pretty.
-    let r = xllock(&["run", "--", CHILD, "--pretty"]);
+    let r = xllock(&["run", "--message", EDIT, "--", CHILD, "--pretty"]);
     assert_eq!((r.code, r.json["error"]["code"].as_str()), (2, Some("invalid_invocation")));
+}
+
+#[test]
+fn missing_blank_or_multiline_message_is_rejected_before_locking() {
+    let w = Work::new();
+    let path = w.file("Lead_261201_0900.xlsx", "v1");
+    let marker = format!("touch={}", w.arg("ran"));
+    for message in [None, Some(""), Some("  \t\u{3000}"), Some("one\ntwo")] {
+        let mut args = vec!["run", "--series", path.to_str().unwrap(), "--holder", "A"];
+        if let Some(text) = message {
+            args.extend(["--message", text]);
+        }
+        args.extend(["--", CHILD, &marker]);
+        let r = xllock(&args);
+        assert_eq!((r.code, r.json["error"]["code"].as_str()), (2, Some("invalid_invocation")), "{}", r.json);
+        assert!(r.json["error"]["message"].as_str().unwrap().contains("--message"), "{}", r.json);
+        assert!(!w.path(".xllock").exists());
+        assert!(!w.path("ran").exists());
+    }
 }
 
 #[test]
@@ -644,7 +727,7 @@ fn invocation_errors_and_help() {
     let bare = Command::new(XLLOCK).output().unwrap();
     assert_eq!(bare.status.code(), Some(0));
     assert!(String::from_utf8(bare.stdout).unwrap().contains("Usage: xllock"));
-    let r = xllock(&["run", "--series", "Lead_261201_0900.xlsx"]);
+    let r = xllock(&["run", "--series", "Lead_261201_0900.xlsx", "--message", EDIT]);
     assert_eq!(
         (r.code, r.json["error"]["code"].as_str(), r.json["command"].as_str()),
         (2, Some("invalid_invocation"), Some("run"))

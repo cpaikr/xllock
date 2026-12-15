@@ -26,10 +26,16 @@ newest), `lock` (`held`, and `holder` while held), `openElsewhere`,
 ## `run`
 
 ```text
-xllock run --series <path> [--expect-base <file>] [--wait <seconds>]
-           [--holder <label>] [--base <file>] -- <command> [args...]
+xllock run --series <path> --message <text> [--expect-base <file>]
+           [--wait <seconds>] [--holder <label>] [--base <file>]
+           -- <command> [args...]
 ```
 
+- `--message` is required from 0.2.0. Use one nonblank line such as
+  `"Update BOPM volatility inputs and rebuild the stock price tree"`.
+  While the lock is held, look in `status` at `result.lock.holder.message`
+  or in a `locked` error at `error.details.holder.message`. The holder
+  record or message can be missing.
 - `--expect-base`: the file name or path you planned against, compared by
   file name ignoring case. Without it, a version saved after your read
   becomes the base silently.
@@ -43,10 +49,17 @@ In order, xllock locks, resolves base and output, checks `--expect-base`,
 refuses open members, refuses an ambiguous latest, runs the command, waits
 until nothing the command started is running, checks that the base's
 SHA-256 did not change, and moves the staged file into the series. A refusal
-before the command runs writes nothing.
+before the command runs publishes nothing and may record a refusal.
 
-A successful `result` carries `series`, `runId`, `holder`, `base` (`file`,
-`path`, `sha256`), `output` (`file`, `path`, `published`, `sha256`),
+On `base_moved`, `error.details.publications` lists known published
+versions after the expected file through the resolved base, oldest first.
+Each gives `base`, `output`, `holder` and `message`. A writer can start
+from an older base. Files saved outside xllock and missing history can
+leave gaps. Check the current workbook even when the list is empty.
+
+A successful `result` carries `series`, `runId`, `holder`, `message`,
+`base` (`file`, `path`, `sha256`),
+`output` (`file`, `path`, `published`, `sha256`),
 `child.exitCode`, and `waitedMs`.
 
 ## Warnings
