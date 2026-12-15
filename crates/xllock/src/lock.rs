@@ -71,6 +71,9 @@ impl SeriesLock {
 pub struct HolderRecord {
     /// The caller's `--holder` label.
     pub label: Option<String>,
+    /// Absent on holders running a version before 0.2.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub pid: u32,
     pub run_id: String,
     pub started_at: jiff::Timestamp,

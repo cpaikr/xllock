@@ -11,7 +11,8 @@ Lead_261210_1600.xlsx and Lead_261210_2042.xlsx. Name it by any version.
 
 Typical flow:
   1. xllock status --series Lead_261210_1600.xlsx
-  2. xllock run --series Lead_261210_1600.xlsx --expect-base Lead_261210_1600.xlsx -- <command> [args...]
+  2. xllock run --series Lead_261210_1600.xlsx --expect-base Lead_261210_1600.xlsx
+       --message \"Update WACC inputs and sensitivity tables\" -- <command> [args...]
 
 Saved outside xllock: xllock audit lists them; xllock hook is the check for
 a hook run after every shell command.
@@ -156,6 +157,11 @@ pub struct RunArgs {
     /// A label for who holds the lock, shown to others while it runs.
     #[arg(long, value_name = "LABEL")]
     pub holder: Option<String>,
+
+    /// Describe the intended edit in one line. Other sessions see it and
+    /// the ledger retains it. Omit client names and sensitive figures.
+    #[arg(long, value_name = "TEXT")]
+    pub message: String,
 
     /// Use this version as the base instead of the newest, to settle
     /// `ambiguous_latest` or to redo a write saved outside xllock.

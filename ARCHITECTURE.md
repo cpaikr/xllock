@@ -1,12 +1,9 @@
 # Architecture
 
-**Status: `run` and `status` are implemented (M1), `audit` and `hook` are
-implemented for 0.1.2 but not yet released or wired into a harness, and
-`upgrade` is implemented but has not yet replaced a real release.** The
-consumer skill
-[`skills/xllock`](skills/xllock/SKILL.md) is written (M2) and the release
-flow has published v0.1.2 (M3, M4); [PLAN.md](PLAN.md) owns their
-status, decisions, open questions, and the next action. Facts about
+**Status: all five commands shipped in v0.1.2. Required edit messages
+are implemented for v0.2.0 (unreleased).** [PLAN.md](PLAN.md) tracks
+the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
+open questions, and the next action. Facts about
 Windows and Excel were observed in the M0 spike (results in PLAN.md) except
 those marked *unverified*.
 
@@ -95,12 +92,17 @@ root folder under the system temp folder and nothing else.
 ## `xllock run`
 
 ```text
-xllock run --series <path of any version> [--expect-base <file>]
+xllock run --series <path> --message <text> [--expect-base <file>]
            [--wait <seconds>] [--holder <label>] [--base <file>]
            -- <command> [args…]
 ```
 
-Before anything else, xllock puts itself into a kill-on-close Windows Job
+Before attempting the lock, xllock trims `--message` and requires one
+nonblank line. A missing or invalid message is `invalid_invocation` (exit
+2) and creates no lock or ledger. The message describes the intended edit.
+It never determines whether another writer can proceed.
+
+xllock then puts itself into a kill-on-close Windows Job
 Object (`win32job`) and keeps the job's only handle open until it exits, so
 the child and every descendant start inside it and die with xllock. A
 `--base` that is not the file name or path of an existing member of the
@@ -119,7 +121,14 @@ series is an invalid invocation (exit status 2). Then, in order:
    except with `--base`.
 3. **Check the caller's expectation.** With `--expect-base` (a file name or
    a path; compared by file name, ignoring case), fail with `base_moved` and
-   name the current base when the resolved base is another file. A child
+   name the current base when the resolved base is another file.
+   `details.publications` lists recorded publications for members after
+   the expected file through the resolved base in series order. Each has
+   `base`, `output`, `holder` and `message` (null for older entries).
+   Matching uses file names, without verifying bytes or ancestry. Only the
+   last publication per output name is shown. Missing records are skipped.
+   If the expected member is missing, the resolved base is older or the
+   ledger cannot be read, the list is empty. A child
    that computes its edit from `XLLOCK_BASE` at run time does not need the
    flag.
 4. **Refuse while open.** Probe every member by opening it for read with no
@@ -210,6 +219,7 @@ invocation by `run` and `status`.
   `.xllock/<series>.lock` (std `File::try_lock`, no `unsafe`). The operating
   system releases it when the holder dies. The file has no content.
 - **Holder record.** `.xllock/<series>.holder.json`: label (`--holder`),
+  message (`--message`, absent on older writers),
   pid, run id, start time, base, output, and staged path. Written after the
   lock is taken and removed before it is released. It is a separate file
   because a Windows file lock is mandatory: another process can open a
@@ -225,7 +235,7 @@ invocation by `run` and `status`.
   apart by `outcome`:
   - one per run that got past the checks of steps 1-5, including a command
     that could not be started (`child_failed`, null exit code):
-    `finishedAt`, `runId`, `holder` (label), `pid`, `base` and
+    `finishedAt`, `runId`, `holder` (label), `message`, `pid`, `base` and
     `baseSha256`, `output` (name), `outcome` (`published`, `no_output`,
     `child_failed`, `base_modified`, `publish_failed`), `outputSha256` when
     the staged output was hashed, `childExitCode`, and from 0.1.2
@@ -235,13 +245,15 @@ invocation by `run` and `status`.
     descendants and leaves out the append itself, the check for newer
     versions, and printing the result);
   - one per refusal: `finishedAt`, `holder` (the refused caller's label),
-    `pid`, `outcome: "refused"`, `code` (`locked`, `base_moved`,
+    `message` (the refused caller's intent), `pid`, `outcome: "refused"`,
+    `code` (`locked`, `base_moved`,
     `open_elsewhere`, `ambiguous_latest`), `waitedMs`, `overheadMs`, and for
-    `locked` `heldBy` (`label`, `pid`, `runId` from the holder record, or
-    null when it could not be read), for `open_elsewhere` `open` (how many
+    `locked` `heldBy` (`label`, `message`, `pid`, `runId` from the holder
+    record, or null when unreadable), for `open_elsewhere` `open` (how many
     members were open). A refusal has no run id, base, or output.
 
-  Lines written before 0.1.2 have no timing fields and still parse. Each
+  Lines written before 0.2.0 lack messages, those before 0.1.2 also lack
+  timings. Both still parse. Each
   line is appended with one write to a file opened for appending only, so
   lines appended at once by several processes never interleave (observed
   on a local NTFS volume; *unverified* on a network share); a `locked`
@@ -286,11 +298,9 @@ of this series (regular files only) left by runs other than one holding the
 lock before or after the staging scan, and the last 10 ledger entries. When
 the lock is held but the holder record cannot be read, the owner of each
 staged folder is unknown, so none is listed and a `staged_not_listed` warning
-says so. The ledger tail is the last 10 run lines; refusals are left out,
-so each entry keeps the shape it had before 0.1.2 (plus the timing fields),
-and the conditions a session would be refused for are reported directly
-above it. The
-lock reported is the one read after the scan; a run folder that disappears
+says so. The ledger tail shows the last 10 runs with their intended edits
+when available. It excludes refusals. The lock reported is the one read
+after the scan. A run folder that disappears
 during the scan is skipped. It holds the lock only for the instant it takes to
 test it, so a `run` polling at that instant retries 100 ms later, and a
 `run --wait 0` at that instant fails with `locked`. A newest
@@ -495,7 +505,7 @@ stderr with exit status 2 when it reports.
   | Code | Meaning | `details` | What the caller does |
   | --- | --- | --- | --- |
   | `locked` | Another holder kept the lock past `--wait` | `waitedMs`, `holder` (record or null) | Retry later; report who holds it |
-  | `base_moved` | The base is not the `--expect-base` file | `expected`, `base` | Compare the two versions, plan the edit again, retry |
+  | `base_moved` | The base is not the `--expect-base` file | `expected`, `base`, `publications` | Check intervening intent, compare versions, replan, retry |
   | `open_elsewhere` | A member is open for editing in another program | `open` (`file`, `owner`) | Finish other work, then ask the person once to save and close it |
   | `ambiguous_latest` | Newest member duplicates an older one | `newest`, `duplicates` | Ask which is current; retry with `--base` |
   | `no_series` | Path names no stamped workbook series | `path`, `reason` (`not_stamped`, `no_members`, `no_later_stamp`) | Fix the path |
@@ -518,7 +528,7 @@ stderr with exit status 2 when it reports.
 - After `child_failed`, `base_modified`, or `publish_failed` the lock is
   already released and any staged output is left in place, with its path in
   `details.staged`. xllock never deletes a workbook.
-- A successful `run` returns `series`, `runId`, `holder`, `base`
+- A successful `run` returns `series`, `runId`, `holder`, `message`, `base`
   (`file`, `path`, `sha256`), `output` (`file`, `path`, `published`,
   `sha256`), `child.exitCode`, and `waitedMs`. Warnings are
   `unrecorded_newest`, `newer_version_exists`, and `ledger_not_written`. A

@@ -6,12 +6,28 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::digest::Digest;
-use crate::error::{ChildFailure, Error, NoSeriesReason, PublishBlock};
+use crate::error::{ChildFailure, Error, NoSeriesReason, PublishBlock, PublishedEdit};
 use crate::ledger::{self, Entry, HeldBy, Line, Outcome, Refusal, Refused, RefusedOutcome, millis};
 use crate::lock::{HolderFile, HolderRecord, SeriesLock};
-use crate::series::SeriesRef;
+use crate::series::{SeriesRef, Version};
 use crate::stamp::Stamp;
 use crate::{Notice, duplicates_of, open_members, unrecorded_newest};
+
+/// A writer supplies the intended edit before attempting the lock.
+#[derive(Debug, Clone)]
+pub struct EditMessage(String);
+
+impl std::str::FromStr for EditMessage {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let text = text.trim();
+        if text.is_empty() || text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+            return Err("describe the intended edit in one nonblank line");
+        }
+        Ok(Self(text.to_owned()))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Request {
@@ -23,6 +39,7 @@ pub struct Request {
     pub base: Option<String>,
     pub wait: Duration,
     pub holder: Option<String>,
+    pub message: EditMessage,
     /// When xllock started; the ledger's `overheadMs` counts from it.
     pub started: Instant,
 }
@@ -84,6 +101,32 @@ fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// Only attribute current member names to published runs. A failed run
+/// can reserve the same output name a later writer actually publishes.
+/// A missing endpoint or unreadable history must never mask `base_moved`.
+fn publications_since(path: &Path, members: &[Version], expected: &str, base: &Version) -> Vec<PublishedEdit> {
+    let Some(start) = members.iter().position(|m| same_name(&m.file, expected)) else {
+        return Vec::new();
+    };
+    if !base.is_after(&members[start]) {
+        return Vec::new();
+    }
+    let mut published: std::collections::HashMap<_, _> = ledger::read(path)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|line| match line {
+            Line::Run(e) if e.outcome == Outcome::Published => Some((e.output.to_lowercase(), e)),
+            _ => None,
+        })
+        .collect();
+    members[start + 1..]
+        .iter()
+        .take_while(|m| !m.is_after(base))
+        .filter_map(|m| published.remove(&m.file.to_lowercase()))
+        .map(|e| PublishedEdit { base: e.base, output: e.output, holder: e.holder, message: e.message })
+        .collect()
+}
+
 /// Appends a refusal to the ledger. A ledger that cannot be written does not
 /// change the refusal, so the failure is dropped; the refusal is what the
 /// caller acts on.
@@ -91,6 +134,7 @@ fn record_refusal(series: &SeriesRef, request: &Request, waited: Duration, refus
     let line = Line::Refused(Refusal {
         finished_at: jiff::Timestamp::now(),
         holder: request.holder.clone(),
+        message: Some(request.message.0.clone()),
         pid: std::process::id(),
         outcome: RefusedOutcome::Refused,
         refused,
@@ -147,6 +191,7 @@ pub fn begin(request: Request) -> Result<Prepared, Error> {
     let staged = series.staging_dir().join(&run_id).join(&output);
     let record = HolderRecord {
         label: request.holder.clone(),
+        message: Some(request.message.0.clone()),
         pid: std::process::id(),
         run_id,
         started_at: now.timestamp(),
@@ -160,8 +205,9 @@ pub fn begin(request: Request) -> Result<Prepared, Error> {
     if let Some(expected) = request.expect_base.as_deref().map(file_name)
         && !same_name(expected, &base.file)
     {
+        let publications = publications_since(&series.ledger_path(), &members, expected, base);
         record_refusal(&series, &request, waited, Refused::BaseMoved);
-        return Err(Error::BaseMoved { expected: expected.to_owned(), base: base.file.clone() });
+        return Err(Error::BaseMoved { expected: expected.to_owned(), base: base.file.clone(), publications });
     }
 
     let probed = open_members(series.dir(), &members)?;
@@ -294,6 +340,7 @@ impl Prepared {
             finished_at: jiff::Timestamp::now(),
             run_id: self.record.run_id.clone(),
             holder: self.record.label.clone(),
+            message: self.record.message.clone(),
             pid: self.record.pid,
             base: self.record.base.clone(),
             base_sha256: self.base_digest,

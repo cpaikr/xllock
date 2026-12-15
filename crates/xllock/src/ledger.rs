@@ -48,6 +48,9 @@ pub struct Entry {
     pub finished_at: jiff::Timestamp,
     pub run_id: String,
     pub holder: Option<String>,
+    /// The intended edit, absent before 0.2.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub pid: u32,
     pub base: String,
     pub base_sha256: Digest,
@@ -87,6 +90,8 @@ pub struct Refusal {
     pub finished_at: jiff::Timestamp,
     /// The refused caller's `--holder` label.
     pub holder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub pid: u32,
     pub outcome: RefusedOutcome,
     #[serde(flatten)]
@@ -124,13 +129,15 @@ pub enum Refused {
 #[serde(rename_all = "camelCase")]
 pub struct HeldBy {
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub pid: u32,
     pub run_id: String,
 }
 
 impl From<&HolderRecord> for HeldBy {
     fn from(h: &HolderRecord) -> Self {
-        Self { label: h.label.clone(), pid: h.pid, run_id: h.run_id.clone() }
+        Self { label: h.label.clone(), message: h.message.clone(), pid: h.pid, run_id: h.run_id.clone() }
     }
 }
 
@@ -236,6 +243,7 @@ mod tests {
             finished_at: "2026-12-10T12:01:00Z".parse().unwrap(),
             run_id: "r".to_owned(),
             holder: None,
+            message: None,
             pid: 1,
             base: "Lead_261210_1600.xlsx".to_owned(),
             base_sha256: serde_json::from_str(&format!("\"{}\"", "00".repeat(32))).unwrap(),
@@ -253,6 +261,7 @@ mod tests {
         Refusal {
             finished_at: "2026-12-10T12:02:00Z".parse().unwrap(),
             holder: Some("session B".to_owned()),
+            message: None,
             pid: 2,
             outcome: RefusedOutcome::Refused,
             refused,
@@ -289,7 +298,7 @@ mod tests {
 
     #[test]
     fn refusals_round_trip_with_their_code_and_are_not_runs() {
-        let held_by = HeldBy { label: Some("session A".to_owned()), pid: 7, run_id: "r7".to_owned() };
+        let held_by = HeldBy { label: Some("session A".to_owned()), message: None, pid: 7, run_id: "r7".to_owned() };
         let cases = [
             (
                 Refused::Locked { held_by: Some(held_by) },

@@ -89,8 +89,16 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             let rendered = e.to_string();
-            let message =
-                rendered.lines().next().unwrap_or("invalid arguments").trim_start_matches("error: ").to_owned();
+            // clap lists missing flags below the first line. Include them
+            // so an outdated caller can see which argument it needs.
+            let mut lines = rendered.lines();
+            let mut message = lines.next().unwrap_or("invalid arguments").trim_start_matches("error: ").to_owned();
+            if e.kind() == ErrorKind::MissingRequiredArgument {
+                for arg in lines.take_while(|line| !line.trim().is_empty()) {
+                    message.push(' ');
+                    message.push_str(arg.trim());
+                }
+            }
             let command = command_name(&argv);
             let hint = if command.is_empty() || e.kind() == ErrorKind::InvalidSubcommand {
                 "run `xllock --help` for commands".to_owned()

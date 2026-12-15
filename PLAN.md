@@ -434,9 +434,6 @@ sessions load the plugin only when they start.
 Next action: read the ledgers of a busy engagement for refusals and
 `overheadMs`, and confirm the hook's report in a live session.
 
-Next action: release 0.1.2, then have the plugin run `xllock hook` and
-watch what it reports.
-
 Measured on this machine (Windows 11, Core Ultra 5 125H, release build,
 temporary step timers removed afterwards; medians; timings vary by about a
 third between rounds, so before and after were run interleaved).
@@ -493,6 +490,20 @@ exits without reading it; the 3-second deadline against a stalled network
 folder (a thread blocked in the kernel may delay exit); single-write
 ledger appends not interleaving on a network share; whether on-access
 scanning is what makes the first open of a new file slow.
+
+### M5 - edit messages (v0.2.0, unreleased)
+
+Decided 2026-12-15. Every `run` requires a one-line `--message` so
+sessions working on the same model can spot overlapping edits while
+waiting and when replanning. `--holder` remains optional and identifies
+the writer. The series lock and expected-base check apply regardless of
+the stated intent. [Architecture](ARCHITECTURE.md#xllock-run) describes
+the history available on `base_moved` and the limits of that evidence.
+
+This breaks invocations that omit the message. The
+[consumer skill](skills/xllock/SKILL.md) uses the holder label for intent
+on older installations. Next action for release is to update any external
+callers alongside the executable and distribute the skill.
 
 ## Open decisions
 
