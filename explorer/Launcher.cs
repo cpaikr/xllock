@@ -211,11 +211,14 @@ internal sealed class Launcher : IDisposable
                 turn.sha256, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static string Selection(string[] args, out bool open)
+    internal enum Route { Edit, Open, Explore }
+
+    internal static string Selection(string[] args, out Route action)
     {
-        open = args.Length == 1 || (args.Length == 2 && args[0] == "--open");
-        if (!open && (args.Length != 2 || args[0] != "--edit"))
-            throw new ArgumentException("탐색기에서 파일 하나를 선택하세요.");
+        if (args.Length == 1 || (args.Length == 2 && args[0] == "--open")) action = Route.Open;
+        else if (args.Length == 2 && args[0] == "--edit") action = Route.Edit;
+        else if (args.Length == 2 && args[0] == "--explore") action = Route.Explore;
+        else throw new ArgumentException("탐색기에서 파일 하나를 선택하세요.");
         string path = Path.GetFullPath(args[args.Length - 1]);
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if ((ext != ".xlsx" && ext != ".xlsm" && ext != ".xlsb") ||
@@ -224,8 +227,24 @@ internal sealed class Launcher : IDisposable
             path.StartsWith(@"\\", StringComparison.Ordinal) ||
             new DriveInfo(Path.GetPathRoot(path)).DriveType == DriveType.Network)
             throw new ArgumentException("로컬 폴더의 .xlsx, .xlsm, .xlsb 파일 하나를 선택하세요.");
-        if (open && !File.Exists(path)) throw new IOException("선택한 파일을 찾을 수 없습니다.");
+        if (action != Route.Edit && !File.Exists(path)) throw new IOException("선택한 파일을 찾을 수 없습니다.");
         return path;
+    }
+
+    internal static void OpenDocument(string[] args, Func<Launcher, IDesktop> desktop)
+    {
+        Route action;
+        string path = Selection(args, out action);
+        if (action == Route.Explore)
+        {
+            // Even starting the manual broker would briefly give us priority.
+            desktop(null).Open(path, path, path, true);
+            return;
+        }
+        string launcher = Bootstrap.Install(true);
+        if (launcher == null) return;
+        using (var client = new Launcher(path, Path.GetDirectoryName(launcher)))
+            client.Run(path, desktop(client), action == Route.Open);
     }
 
     [STAThread]
@@ -254,17 +273,12 @@ internal sealed class Launcher : IDisposable
                 if (installed != null) Registration.Configure(installed);
                 return 0;
             }
-            bool open;
-            string path = Selection(args, out open);
-            string launcher = Bootstrap.Install(true);
-            if (launcher == null) return 0;
-            using (var client = new Launcher(path, Path.GetDirectoryName(launcher)))
-                client.Run(path, new Desktop(() => !client.broker.HasExited), open);
+            OpenDocument(args, client => new Desktop(() => client != null && !client.broker.HasExited));
             return 0;
         }
         catch (Exception e)
         {
-            if (!check) MessageBox.Show(e.Message, "xllock으로 편집", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (!check) MessageBox.Show(e.Message, "xllock", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
     }

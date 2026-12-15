@@ -96,23 +96,48 @@ internal static class RegistrationTests
         Assert(Registration.InstalledLauncher(store) == null);
         Registration.Apply(store, Launcher, false, false);
         Assert(store.Keys.Count == 0);
-        using (var settings = new Settings(CheckState.Unchecked, CheckState.Unchecked,
-            (menu, app) => Registration.Apply(store, Launcher, menu, app)))
+        using (var settings = new Settings(CheckState.Unchecked, CheckState.Unchecked, CheckState.Unchecked,
+            (menu, app, explore) => Registration.Apply(store, Launcher, menu, app, explore)))
         {
             var checks = settings.Controls.OfType<CheckBox>().ToArray();
-            Assert(checks.Length == 2 && checks.All(c => !c.Checked));
-            checks[1].Checked = true;
+            Assert(checks.Length == 3 && checks.All(c => !c.Checked));
+            checks.Single(c => c.Text.Contains("둘러보기")).Checked = true;
+            Assert(settings.Controls.OfType<Button>().Single(c => c.Text == "적용").Enabled);
             Assert(store.Keys.Count == 0);
         }
         // Every mutation can fail, even after a key was created.
-        for (int i = 1; i <= 24; i++)
+        for (int i = 1; i <= 36; i++)
         {
             store.FailAt = i;
-            Reject<IOException>(() => Registration.Apply(store, Launcher, true, true));
+            Reject<IOException>(() => Registration.Apply(store, Launcher, true, true, true));
             Assert(store.Keys.Count == 0);
         }
         Registration.Apply(store, Launcher, true, null);
         Assert(Registration.InstalledLauncher(store) == Launcher);
+        CheckInstalled(store);
+        // Existing edit-only installs can add and remove viewing separately.
+        const string view = @"\shell\xllock.explore";
+        Registration.Apply(store, Launcher, null, null, true);
+        Assert(store.Keys.Count == 12);
+        foreach (string ext in new[] { ".xlsx", ".xlsm", ".xlsb" })
+        {
+            var label = store.Read(Root + ext + view);
+            Assert(label["MUIVerb"] == "xllock으로 둘러보기" && label["NeverDefault"] == "" &&
+                   label["MultiSelectModel"] == "Single");
+            Assert(store.Read(Root + ext + view + @"\command")[""] == "\"" + Launcher + "\" --explore \"%1\"");
+        }
+        Registration.Apply(store, Launcher, false, null);
+        Assert(store.Keys.Count == 6 && Registration.InstalledLauncher(store) == Launcher);
+        for (int i = 1; i <= 6; i++)
+        {
+            store.FailAt = i;
+            Reject<IOException>(() => Registration.Apply(store, Launcher, null, null, false));
+            Assert(store.Keys.Count == 6 && Registration.InstalledLauncher(store) == Launcher);
+        }
+        store.Read(Root + ".xlsx" + view).Add("Extra", "mine");
+        Reject<InvalidOperationException>(() => Registration.Apply(store, Launcher, true, null, false));
+        Assert(store.Keys.Count == 6 && store.Read(Root + ".xlsx" + view).Remove("Extra"));
+        Registration.Apply(store, Launcher, true, null, false);
         CheckInstalled(store);
         Registration.Apply(store, Launcher, true, null);
         CheckInstalled(store);

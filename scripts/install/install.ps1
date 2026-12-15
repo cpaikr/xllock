@@ -257,7 +257,7 @@ try {
             }
         }
         catch {
-            throw "The CLI is installed. Close manual edits and rerun to update the launcher. $($_.Exception.Message)"
+            throw "The CLI is installed. Close workbooks opened through xllock and rerun to update the launcher. $($_.Exception.Message)"
         }
         Write-Output "Open $launcherPath to configure Explorer. No settings were changed."
     }

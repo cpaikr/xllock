@@ -152,10 +152,11 @@ internal sealed class Desktop : Launcher.IDesktop
         else names += "\n최신본   " + Path.GetFileName(basis) + "\n편집할 파일   " + Path.GetFileName(path);
         using (var dialog = Panel(heading, names))
         {
+            if (readOnly) dialog.Text = "xllock으로 둘러보기";
             dialog.ControlBox = false;
             dialog.Controls.Add(new Label {
                 Bounds = new Rectangle(22,164,442,55),
-                Text = readOnly ? "편집 대기를 해제했습니다." :
+                Text = readOnly ? "편집 순서를 예약하지 않습니다.\n새 버전이 생겨도 이 창에는 반영되지 않습니다." :
                     "Ctrl+S로 저장한 뒤 통합 문서를 닫으면 새 버전이 됩니다.\n다른 이름으로 저장한 파일은 별도로 관리하세요."
             });
             dialog.Show();

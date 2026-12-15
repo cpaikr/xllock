@@ -6,7 +6,7 @@ workbook without losing each other's changes.
 A workbook that is versioned by saving a new `_YYMMDD_HHMM` file forks as soon
 as two writers start from the same version. `xllock run` gives one writer at a
 time the newest version and a place to save the next one, and refuses to
-start while the person has the workbook open in Excel.
+start while the person has a series member open for editing in Excel.
 
 The CLI never parses, modifies, or deletes a workbook. The command it runs does
 the editing, with Excel or a file library; xllock moves the finished file
@@ -37,7 +37,8 @@ hook that runs after every shell command in an agent session: it prints
 nothing when all is well and reports each new stray version once, on
 stderr with exit status 2, so the session that saved it can redo the write.
 
-Windows x64 **0.2.2** ships a [single Explorer download](#edit-from-explorer).
+Windows x64 **0.2.3** adds read-only browsing to the
+[single Explorer download](#edit-from-explorer).
 Version 0.2.1 introduced Explorer editing,
 manual priority, a final publication check and same-name edit detection.
 Use the matching [agent skill](skills/xllock) and update **all** writers.
@@ -56,12 +57,21 @@ the design as built.
    runs offline for the current user and opens **xllock 설정**. You can
    delete the download after closing settings. No terminal, extraction
    or administrator rights are needed.
-3. Choose either or both settings and click **적용**.
+3. Choose the settings you want and click **적용**.
 
 - **탐색기에 ‘xllock으로 편집’ 추가** adds a right-click command for
   .xlsx, .xlsm and .xlsb (Windows 11 may put it under **Show more options**).
   Select any stamped version to edit the latest. The menu alone leaves
   double-click unchanged. It rejects unstamped files.
+- **탐색기에 ‘xllock으로 둘러보기’ 추가** adds a separate
+  right-click command. It opens the exact local workbook read-only, even
+  if another version is newer or the file has no timestamp. It requests
+  no turn, creates no version and leaves double-click unchanged. The view
+  stays on the file you selected. Another writer can edit the latest
+  version and publish a new one while you read. During initial loading,
+  file access can briefly conflict with a writer's checks.
+  To make changes, start **xllock으로 편집** on the series and review the
+  latest copy. Avoid saving over a version from the viewing window.
 - **Windows 기본 앱 목록에 xllock 등록** makes xllock available in
   [Windows Default Apps](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-default-apps-settings).
   Click **Windows 기본 앱 열기** and choose xllock for each desired extension.
@@ -78,9 +88,9 @@ or an existing managed CLI in the default folder or
 `%USERPROFILE%\.local\bin`. For a custom, unregistered CLI installation,
 use the [PowerShell installer](#install) with the same `-BinDirectory`.
 
-To remove either option, reopen the launcher, clear the box and apply.
+To remove an option, reopen the launcher, clear the box and apply.
 If CLI validation fails, use the offered removal-only settings.
-Switch any defaults back to Excel in Windows first. Remove both options
+Switch any defaults back to Excel in Windows first. Remove all options
 before moving or deleting the launcher.
 
 1. The launcher shows the selection, the resolved latest and the working
@@ -152,7 +162,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 `
 ```
 
 To include or refresh Explorer support in a scripted installation, run
-these commands in the same folder after closing manual edits.
+these commands in the same folder after closing xllock edits and views.
 The installer verifies
 the separate launcher checksum and installs it beside the CLI. It leaves
 Windows settings unchanged. Open the launcher to [configure it](#edit-from-explorer).
@@ -212,7 +222,7 @@ Release binaries are not code-signed.
 
 ## Upgrade
 
-Close manual edits and run the [latest Explorer download](#edit-from-explorer)
+Close xllock edits and views and run the [latest Explorer download](#edit-from-explorer)
 to update a managed pair in place. The menu and Default Apps registration
 keep their existing paths. Launching the installed GUI again can repair a
 missing CLI from its embedded copy. Setup preserves newer versions and

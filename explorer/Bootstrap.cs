@@ -212,7 +212,7 @@ internal static class Bootstrap
                     catch (UnauthorizedAccessException) { keep = true; }
                 }
                 if (keep) throw new IOException("설치를 복원하지 못했습니다. 백업을 확인하세요.\n" + stage, error);
-                throw new IOException("설치하지 못했습니다. 편집 창을 닫고 다시 시도하세요.\n" + error.Message, error);
+                throw new IOException("설치하지 못했습니다. xllock으로 편집하거나 둘러보는 파일을 닫고 다시 시도하세요.\n" + error.Message, error);
             }
             finally
             {

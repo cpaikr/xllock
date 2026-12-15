@@ -23,9 +23,9 @@ A release `vX.Y.Z` holds exactly these files, built by
 The CLI installer and `xllock upgrade` reject a second executable in the
 archive. Ship the self-installing GUI separately. The build embeds the
 same CLI bytes as the archive. `install.ps1 -Explorer` also supports
-scripted installation from beside the archive. Close manual
-edits before reinstalling. `upgrade` manages the CLI and receipt only.
-Before moving the launcher, switch defaults back to Excel and remove both
+scripted installation from beside the archive. Close xllock edits and
+views before reinstalling. `upgrade` manages the CLI and receipt only.
+Before moving the launcher, switch defaults back to Excel and remove all
 Explorer options with the old copy. The test
 child and launcher tests are never shipped.
 
@@ -174,9 +174,9 @@ can still change releases by hand.
 Build and certify a bundle, then check it as the workflow does:
 
 ```powershell
-pwsh -NoProfile -File .\scripts\publish.ps1 0.2.2
+pwsh -NoProfile -File .\scripts\publish.ps1 0.2.3
 pwsh -NoProfile -File .\scripts\complete-github-release.ps1 -VerifyOnly `
-  -Directory target\publish\0.2.2 -Version 0.2.2 -Sha (git rev-parse HEAD)
+  -Directory target\publish\0.2.3 -Version 0.2.3 -Sha (git rev-parse HEAD)
 ```
 
 Exercise the publisher on hand-made bundles and a fake `gh`, without

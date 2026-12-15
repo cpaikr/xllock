@@ -9,6 +9,7 @@ internal sealed class UiTests : Launcher.IDesktop
     FileStream external;
     string mode;
     int opens;
+    Action<string> viewing;
 
     // Substitute for Excel's late-bound automation objects.
     public int AutomationSecurity { get; set; }
@@ -73,6 +74,12 @@ internal sealed class UiTests : Launcher.IDesktop
 
     public string Open(string selection, string basis, string path, bool readOnly)
     {
+        if (readOnly && viewing != null)
+        {
+            Check(selection == path && basis == path);
+            viewing(path);
+            return path;
+        }
         opens++;
         if (mode == "oldRead" || mode == "busyRead")
         {
@@ -80,7 +87,8 @@ internal sealed class UiTests : Launcher.IDesktop
             Check(File.ReadAllText(path) == "v1");
             return path;
         }
-        Check(selection == (mode == "current" ? latest : selected) && basis == latest);
+        if (mode == "whileEditing") Explore(selected, () => Check(File.ReadAllText(selected) == "v1"));
+        Check(selection == (mode == "current" || mode == "whileEditing" ? latest : selected) && basis == latest);
         Check(readOnly == (mode == "read") && readOnly == (path == basis));
         using (var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
             Check(reader.ReadToEnd() == "v2");
@@ -118,21 +126,64 @@ internal sealed class UiTests : Launcher.IDesktop
         if (action == "wait") Check(versions.Any(p => File.ReadAllText(p) == "v2+User"));
     }
 
+    void Explore(string path, Action duringView)
+    {
+        bool seen = false;
+        viewing = p => {
+            Check(!seen && path == p);
+            seen = true;
+            duringView();
+        };
+        try
+        {
+            Launcher.OpenDocument(new[] { "--explore", path }, client => {
+                Check(client == null);
+                return this;
+            });
+            Check(seen);
+        }
+        finally { viewing = null; }
+    }
+
+    void ExploreRoutes()
+    {
+        string locks = Path.Combine(dir, ".xllock");
+        Explore(selected, () => Check(!Directory.Exists(locks)));
+        Explore(latest, () => Check(!Directory.Exists(locks)));
+        Check(!Directory.Exists(locks));
+        try { Explore(Path.Combine(dir, "missing.xlsx"), () => {}); throw new Exception("accepted missing file"); }
+        catch (IOException error) { Check(error.Message.Contains("찾을 수 없습니다")); }
+        try { Explore(selected, () => { throw new IOException("Excel unavailable"); }); throw new Exception("ignored failure"); }
+        catch (IOException error) { Check(error.Message == "Excel unavailable"); }
+        Check(!Directory.Exists(locks));
+        // A viewer must get in while another manual request already owns
+        // both locks, and a new editor must get in while viewing.
+        using (var active = new Launcher(latest))
+        {
+            mode = "whileEditing";
+            active.Run(latest, this);
+        }
+        Check(opens == 1);
+        Explore(latest, () => Exercise("current"));
+        opens = 0;
+    }
+
     void Routes()
     {
-        bool open;
+        Launcher.Route route;
         mode = "plain";
         foreach (string ext in new[] { ".XLSX", ".xlsb", ".xlsm" })
         {
             string path = Path.Combine(dir, "일반 & 검토" + ext);
             File.WriteAllText(path, "ordinary");
-            Check(Launcher.Selection(new[] { "--open", path }, out open) == path && open);
-            Check(Launcher.Selection(new[] { path }, out open) == path && open);
+            Explore(path, () => Check(File.ReadAllText(path) == "ordinary"));
+            Check(Launcher.Selection(new[] { "--open", path }, out route) == path && route == Launcher.Route.Open);
+            Check(Launcher.Selection(new[] { path }, out route) == path && route == Launcher.Route.Open);
             var command = Desktop.ExcelCommand(@"C:\Office\EXCEL.EXE", path);
             Check(!command.UseShellExecute && command.Arguments == "\"" + path + "\"" &&
                 command.WorkingDirectory == @"C:\Office");
             using (var client = new Launcher(path)) client.Run(path, this, true);
-            Check(Launcher.Selection(new[] { "--edit", path }, out open) == path && !open);
+            Check(Launcher.Selection(new[] { "--edit", path }, out route) == path && route == Launcher.Route.Edit);
             using (var client = new Launcher(path))
             {
                 try { client.Run(path, this); throw new Exception("accepted unstamped edit"); }
@@ -142,11 +193,14 @@ internal sealed class UiTests : Launcher.IDesktop
         Check(opens == 3);
         foreach (string name in new[] { "test.csv", "~$test.xlsx", @".xllock\staging\test.xlsb" })
         {
-            try { Launcher.Selection(new[] { Path.Combine(dir, name) }, out open); throw new Exception("accepted invalid file"); }
+            try { Explore(Path.Combine(dir, name), () => {}); throw new Exception("accepted invalid view"); }
+            catch (ArgumentException) { }
+            try { Launcher.Selection(new[] { Path.Combine(dir, name) }, out route); throw new Exception("accepted invalid file"); }
             catch (ArgumentException) { }
         }
         mode = "ambiguous";
         File.WriteAllText(latest, "v1");
+        Explore(latest, () => Check(File.ReadAllText(latest) == "v1"));
         using (var client = new Launcher(selected))
         {
             try { client.Run(selected, this, true); throw new Exception("accepted duplicate"); }
@@ -191,11 +245,13 @@ internal sealed class UiTests : Launcher.IDesktop
                 try { ExcelSession.OpenChecked(test,test,test.latest,readOnly); throw new Exception("accepted wrong mode"); }
                 catch (IOException) { Check(test.AutomationSecurity == 1); }
             }
+            test.ExploreRoutes();
             test.Routes();
             foreach (var action in new[] { "noSave", "unavailable", "cancel", "read", "saveAs",
-                    "current", "oldRead", "oldEdit", "oldCancel", "busyRead", "wait" })
+                    "current", "oldRead", "oldEdit", "oldCancel", "busyRead" })
                 test.Exercise(action);
-            Console.WriteLine("Launcher, Korean UI, Excel mode, Save As, cancellation and handoff checks passed.");
+            test.Explore(test.latest, () => test.Exercise("wait"));
+            Console.WriteLine("Launcher, lock-free viewing, Korean UI, Excel mode, Save As and handoff checks passed.");
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

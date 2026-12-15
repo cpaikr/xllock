@@ -682,6 +682,42 @@ M8 checks on 2026-12-15:
   release fixtures passed 21 cases. Build and verify the release in
   `target/publish/0.2.2/` and check public assets against the source tag.
 
+### M9 - browse a selected workbook (v0.2.3)
+
+1. Add an independent, opt-in **xllock으로 둘러보기** Explorer verb.
+   Leave existing edit registrations and Windows defaults untouched.
+2. Validate the selected local workbook and open exactly that path with
+   Excel's checked read-only mode. Skip installation, the manual broker,
+   version resolution, staging and publication. Never fall back to editing.
+3. Test old, current, unstamped and missing selections, an active writer
+   and a writer starting during viewing. Verify registration, rollback,
+   old settings and removal with fake keys. Check a disposable workbook
+   in isolated Excel if practical, then review the affected consumers.
+4. Document that viewing never follows publications. Start a separate
+   edit on the latest version to make changes. No pre-edit version bump.
+
+M9 checks on 2026-12-15:
+
+- Built the launcher. The offline UI, registration, standalone installer
+  and 21 release fixtures passed. Review prompted clearer wording for
+  viewing without the edit menu and for closing views before upgrading.
+- In isolated desktop Excel tests with invented .xlsx, .xlsm and .xlsb
+  files, the browse route opened the selected workbook read-only. A
+  second manual session opened a staged copy, changed it and published
+  a new version with the viewer still on the original value and path.
+  The harness supplied the desktop callbacks and used separate Excel
+  instances. See `.tmp/explore-check/live.log`. The initial file load
+  can still overlap a sharing probe. Keep writer safety checks intact.
+- All test books closed. Six of the nine recorded Excel PIDs remained
+  without a main window initially despite the harness requesting
+  Quit on empty instances. A follow-up before release confirmed all nine
+  had exited without intervention. User-driven window closure may differ.
+- Format, clippy and 102 Rust tests passed (`.tmp/release-30756/`).
+  Real Explorer menu activation remains unverified. Certify v0.2.3 in
+  `target/publish/0.2.3/`, check the candidate and main CI, then verify
+  the published assets before upgrading the local managed pair. Keep
+  the new menu opt-in and preserve the existing Windows default.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file

@@ -1,6 +1,6 @@
 # Architecture
 
-**Status: v0.2.2 adds standalone installation to the v0.2.1 Explorer
+**Status: v0.2.3 adds read-only browsing to the standalone Explorer
 launcher. The CLI process and upgrade contracts are unchanged.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
@@ -111,9 +111,10 @@ The CLI archive still contains just one executable.
 
 The [settings window](explorer/Settings.cs) uses the stable installation
 path even while running from Downloads. Each Windows user can independently
-register three single-selection, non-default verbs under
-`HKCU\Software\Classes\SystemFileAssociations\.<ext>\shell\xllock.edit`.
-The other option registers `xllock.Workbook` with a quoted open command,
+register the single-selection, non-default verbs `xllock.edit` and
+`xllock.explore` under
+`HKCU\Software\Classes\SystemFileAssociations\.<ext>\shell`.
+A separate option registers `xllock.Workbook` with a quoted open command,
 `Software\xllock\Capabilities` and one named value in
 `Software\RegisteredApplications`, all under HKCU. Windows owns the
 [default choice](https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/default-apps-platform).
@@ -125,11 +126,17 @@ undoes failed changes in reverse order. An interrupted update can leave
 partial keys. Foreign or incomplete pairs require inspection. No setting
 changes on build, CLI install, upgrade, `--check` or normal launch.
 
-The menu uses `--edit <path>`. Default Apps uses `--open <path>` and
+The browse menu uses `--explore <path>`. After local path and extension
+checks it opens the existing selection via the checked read-only Excel
+session in step 4 below. No installation, CLI, reservation, staging,
+latest lookup or publication is involved. A writer can proceed while
+the view stays open. Loading can transiently conflict with a probe.
+
+The edit menu uses `--edit <path>`. Default Apps uses `--open <path>` and
 Open With can pass a bare path. Both open forms require an existing
 local selection. Only for `no_series` with reason `not_stamped`, these
 forms forward it directly to the machine's registered Excel executable
-(App Paths), avoiding shell recursion. The explicit menu rejects it.
+(App Paths), avoiding shell recursion. The edit menu rejects it.
 Real Explorer routing and the Windows Settings link remain unverified.
 
 The launcher starts its sibling CLI without a console or
@@ -154,7 +161,7 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    launcher copies to a new staging path, verifies the digest, then opens
    the copy. Double-click on an older version offers a choice before the
    copy unless the user already chose to wait. Read-only via double-click
-   cancels the request and opens the exact selection. Via the menu it
+   cancels the request and opens the exact selection. Via the edit menu it
    opens the resolved disk version instead.
 4. [ExcelSession](explorer/ExcelSession.cs) creates a new COM application,
    rejecting existing PIDs, visible or user-controlled applications and

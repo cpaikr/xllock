@@ -151,6 +151,8 @@ script with a file library, anything that reads `XLLOCK_BASE` and writes
   Double-click joins this queue only for stamped files with xllock as the
   default handler. A final publication refusal
   leaves the staged file for comparison. Audit sees names only.
-- A workbook opened read-only in Excel is not detected, by design.
+- **xllock으로 둘러보기** (0.2.3+) opens the selected file read-only
+  without a manual request. A viewer can stay on an older version while
+  you publish. Always honor an actual `open_elsewhere` refusal.
 - One machine only; a folder shared between machines or synced by OneDrive
   is not covered.

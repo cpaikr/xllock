@@ -139,15 +139,17 @@ internal static class Registration
         return new Entry(path + @"\command", new Values { { "", "\"" + launcher + "\" " + option + " \"%1\"" } });
     }
 
-    static IEnumerable<Entry> Menu(string launcher)
+    static IEnumerable<Entry> Menu(string launcher, bool explore)
     {
+        string action = explore ? "explore" : "edit";
         foreach (var ext in Extensions)
         {
-            string verb = @"Software\Classes\SystemFileAssociations\" + ext + @"\shell\xllock.edit";
+            string verb = @"Software\Classes\SystemFileAssociations\" + ext + @"\shell\xllock." + action;
             yield return new Entry(verb, new Values {
-                { "MUIVerb", "xllock으로 편집" }, { "MultiSelectModel", "Single" }, { "NeverDefault", "" }
+                { "MUIVerb", explore ? "xllock으로 둘러보기" : "xllock으로 편집" },
+                { "MultiSelectModel", "Single" }, { "NeverDefault", "" }
             });
-            yield return Command(verb, launcher, "--edit");
+            yield return Command(verb, launcher, "--" + action);
         }
     }
 
@@ -166,8 +168,12 @@ internal static class Registration
         yield return new Entry(Registered, new Values { { App, Capabilities } });
     }
 
-    static readonly HashSet<string> OwnedChildren = new HashSet<string>(
-        Menu("").Concat(Candidate("")).Select(entry => entry.Path));
+    static IEnumerable<Entry> AllEntries()
+    {
+        return Menu("", false).Concat(Menu("", true)).Concat(Candidate(""));
+    }
+
+    static readonly HashSet<string> OwnedChildren = new HashSet<string>(AllEntries().Select(entry => entry.Path));
 
     static CheckState State(IKeys keys, IEnumerable<Entry> entries)
     {
@@ -176,7 +182,7 @@ internal static class Registration
         return states[0] ? CheckState.Checked : CheckState.Unchecked;
     }
 
-    internal static void Apply(IKeys keys, string launcher, bool? menu, bool? candidate)
+    internal static void Apply(IKeys keys, string launcher, bool? menu, bool? candidate, bool? explore = null)
     {
         if (launcher.Contains("%"))
             throw new InvalidOperationException("실행기를 % 문자가 없는 폴더에 두세요.");
@@ -192,7 +198,8 @@ internal static class Registration
                 else actions.Add(undo => entry.Remove(keys, undo));
             }
         };
-        plan(Menu(launcher), menu);
+        plan(Menu(launcher, false), menu);
+        plan(Menu(launcher, true), explore);
         plan(Candidate(launcher), candidate);
         if (candidate == false)
         {
@@ -245,7 +252,7 @@ internal static class Registration
     internal static string InstalledLauncher(IKeys keys)
     {
         string installed = null;
-        foreach (var entry in Menu("").Concat(Candidate("")))
+        foreach (var entry in AllEntries())
         {
             if (!entry.Path.EndsWith(@"\command", StringComparison.Ordinal)) continue;
             Values key = keys.Read(entry.Path, null);
@@ -272,13 +279,13 @@ internal static class Registration
         {
             if (!created) throw new InvalidOperationException("다른 창에서 설정을 변경하고 있습니다.");
             var keys = new UserKeys();
-            using (var dialog = new Settings(State(keys, Menu(path)), State(keys, Candidate(path)), (menu, candidate) => {
+            using (var dialog = new Settings(State(keys, Menu(path, false)), State(keys, Candidate(path)),
+                State(keys, Menu(path, true)), (menu, candidate, explore) => {
+                if (removalOnly && (menu == true || candidate == true || explore == true))
+                    throw new InvalidOperationException("기존 설정만 해제할 수 있습니다.");
                 if (menu == true || candidate == true)
-                {
-                    if (removalOnly) throw new InvalidOperationException("기존 설정만 해제할 수 있습니다.");
                     CheckCli(Path.GetDirectoryName(path));
-                }
-                Apply(keys, path, menu, candidate);
+                Apply(keys, path, menu, candidate, explore);
                 SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED
             }, removalOnly))
                 dialog.ShowDialog();
