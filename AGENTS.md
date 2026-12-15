@@ -9,12 +9,12 @@
   staging and opening a fresh Excel instance. Windows owns default choices.
   Never attach to or terminate an existing Excel instance.
 - The CLI never starts Excel, never uses COM, and never parses, modifies, or
-  deletes a workbook. `run`, `manual` and `status` list files, hash them,
-  hold a lock and write only under `.xllock/`, never touching the
-  network. Only `run` spawns an editing child. The one exception to the
-  write boundary is moving the child's or launcher's finished output
-  from `.xllock/staging/` into the series folder, never over an existing
-  file.
+  deletes a workbook. Only `run` spawns an editing child. `activity`
+  and `wait` never open workbooks. Coordination files stay under
+  `.xllock/`. An admitted `run` or `manual` may also create one temporary
+  `[편집중 - …].txt` indicator beside the series and move the finished
+  output there from `.xllock/staging/`. Never replace existing files.
+  Indicators and waiters are informational. Only the locks govern admission.
 - `audit` and `hook` only list folders and read ledgers: they never open
   or hash a workbook and never touch the network. `audit` writes nothing;
   `hook` writes one small cache file per root folder in the system temp

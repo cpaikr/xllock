@@ -22,9 +22,24 @@ installed version.
 
 ## Write a new version
 
-1. Run `xllock status --series <any version>`. While `manualRequested`
-   or `lock.held` is true, let the holder finish. Do other work or retry
-   with a delay. Never ask someone using Explorer to pause. Once free,
+1. Run `xllock status --series <any version>`. If `manualRequested` or
+   `lock.held` is true, wait for the person or other agent. From 0.2.6 use
+
+   ```text
+   xllock wait --series <any version> --holder "<your tool and session>"
+               --message "<intended edit>" --timeout 3600
+   ```
+
+   Start the label with the actual tool name (e.g. `Claude Code` or
+   `Codex`). Use the same label and short, non-sensitive message for
+   `run`. Keep the wait alive and collect its result. Work on independent
+   tasks meanwhile if the harness permits. Fit the timeout to the available
+   command lifetime. On `locked`, wait again while the task is active.
+   Older versions require delayed status checks. Never ask someone using
+   Explorer to pause. A finished session cannot be resumed by xllock.
+
+   A successful wait reserves no turn. Repeat status after waiting, discard
+   any stale plan and recheck even an unchanged filename. Once free,
    read `result.base` and plan from its actual bytes. Keep its
    `result.baseSha256` with the plan. If the digest is null or the file
    changed during the read, repeat from status.
@@ -77,7 +92,7 @@ Exit 0 is success, 1 a failure with `error.code`, 2 an invalid invocation.
 
 | `error.code` | Do |
 | --- | --- |
-| `locked` | Check `details.holder.message` and status. Retry from step 1 after the holder finishes, even after a manual edit with the same filename |
+| `locked` | Check `details.holder.message` and return to step 1. Wait before replanning |
 | `base_moved` | Review `details.publications`, reread the actual latest bytes and replan only what remains. The filename can match when `details.bytesChanged` is true |
 | `open_elsewhere` | Finish other work, then ask the person once to save and close the files in `details.open`; never edit their open workbook |
 | `ambiguous_latest` | Ask which version is current; retry with `--base <file>` |

@@ -37,8 +37,9 @@ hook that runs after every shell command in an agent session: it prints
 nothing when all is well and reports each new stray version once, on
 stderr with exit status 2, so the session that saved it can redo the write.
 
-Windows x64 **0.2.5** adds a workbook icon and quieter save notifications
-to the [single Explorer download](#edit-from-explorer).
+Windows x64 **0.2.6** adds live editing indicators, activity and wait
+notifications to the [Explorer companion](#edit-from-explorer).
+Install the matching CLI and launcher together to use these features.
 Version 0.2.1 introduced Explorer editing,
 manual priority, a final publication check and same-name edit detection.
 Use the matching [agent skill](skills/xllock) and update **all** writers.
@@ -59,10 +60,16 @@ the design as built.
    or administrator rights are needed.
 3. Choose the settings you want and click **적용**.
 
-- **탐색기에 ‘xllock으로 편집’ 추가** adds a right-click command for
-  .xlsx, .xlsm and .xlsb (Windows 11 may put it under **Show more options**).
-  Select any stamped version to edit the latest. The menu alone leaves
-  double-click unchanged. It rejects unstamped files.
+- **탐색기에 ‘xllock으로 편집’과 ‘xllock 작업 현황’ 추가** adds two right-click
+  commands for .xlsx, .xlsm and .xlsb (look under **Show more options**).
+  Choose **xllock으로 편집** on any stamped version to edit the latest.
+  Choose **xllock 작업 현황** to see the latest filename, current working
+  name, elapsed time, editor and waiting tasks without opening Excel.
+  Neither command changes double-click. On an existing installation with
+  the edit menu, reopen setup and click **적용** to add the activity menu.
+- **편집 중 다른 작업이 대기를 시작하면 잠시 알림 표시** is on by default.
+  While you edit, a new waiting request can briefly show its label and
+  message without taking focus. Clear this option for quiet editing.
 - **탐색기에 ‘xllock으로 둘러보기’ 추가** adds a separate
   right-click command. It opens the exact local workbook read-only, even
   if another version is newer or the file has no timestamp. It requests
@@ -112,7 +119,7 @@ before moving or deleting the launcher.
    It becomes the next base only if it is the newest eligible series member.
    Never overwrite an existing version. Use Ctrl+S for normal handoff.
 
-In Explorer **0.2.5**, a normal save and close finishes
+Since Explorer **0.2.5**, a normal save and close finishes
 silently. Closing after Save As shows a three-second notice in the lower
 right without taking focus. Warnings and errors still require acknowledgment.
 
@@ -141,8 +148,10 @@ keeps the latest failure with its timestamp in
 `%LOCALAPPDATA%\xllock\excel-open-error.log` when writable. It omits
 workbook names, paths and Excel's message text.
 
-If publication fails, **keep the working copy**. Use its reported path or
-`status`'s `staged` list, compare it with the latest version and decide
+If publication fails, **keep the working copy**. Find it by its reported
+path, `status`'s `staged` list or **xllock 작업 현황 > 작업 사본 폴더 열기**.
+The folder contains copies for all series there. Compare the relevant
+copy with the latest version and decide
 which edits to carry forward. For safety, the launcher also leaves
 unpublished copies after a failed launch, Save As or closing without
 changes. A staged path alone does not mean edits were saved.
@@ -158,6 +167,35 @@ conflict returns `base_modified` or `publish_failed` with the saved path.
 Advisory locking cannot prevent an outside save after the final check.
 Name-only audit cannot detect an in-place save. Agents must reread after
 waiting, even if the filename is unchanged, and replan against those bytes.
+
+### While someone edits
+
+When you edit `Lead_261210_1600.xlsx` at 16:15, Excel can show
+`Lead_261210_1615.xlsx`. The folder still holds the 16:00 version and a
+temporary `Lead_261210_1615 [편집중 - 사용자].txt` indicator. Ctrl+S saves
+the private copy. Closing publishes a changed copy after validation.
+The indicator normally disappears even after cancellation or a crash.
+Another open handle may delay removal. A naming conflict or folder
+permissions can prevent the indicator from appearing. Check **xllock 작업
+현황** for live xllock activity. Direct Excel opens bypass this tracking.
+
+For agents the indicator shows **Codex**, **Claude** or **CLI** from
+the beginning of the holder label. Detailed labels and messages appear
+in the activity window and notifications. Omit confidential information.
+To wait for a turn from an active session:
+
+```powershell
+xllock activity --series $file
+xllock wait --series $file --holder "Claude Code" `
+  --message "Update forecasts" --timeout 3600
+```
+
+`wait` checks the writer lock and Explorer priority. It returns the
+latest name when free or `locked` on timeout. Check the exit code, run
+`status` again and read the current base before planning. Neither the
+notification nor a successful wait reserves the next turn. Waiting
+`run` commands also appear in the list. Short waits may end between
+refreshes. People have priority and agents can acquire in any order.
 
 ## Install
 

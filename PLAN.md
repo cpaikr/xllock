@@ -799,9 +799,28 @@ icons for `.xlsx` and unchanged Excel icons for `.xlsm` and `.xlsb`.
 No registration or default selection changed. The probe, before and
 after images and icon drawing source are in `.tmp/icon/`.
 
-Certify the v0.2.5 bundle in `target/publish/0.2.5/` and the candidate
-following the [runbook](docs/release.md). Verify the public assets
-against the tagged commit before installing the released pair locally.
+The local managed pair now reports 0.2.5.
+
+### Explorer activity and agent handoff (v0.2.6)
+
+On 2026-12-16 the owner chose to keep staging private and expose only
+a temporary text indicator beside each actively edited series. Pair
+activity with the edit menu. Notify the person once per newly observed
+group of waiting agents, with an opt-out. Display Codex and Claude
+separately. Keep human priority and the existing publication checks.
+See [activity and waiting](ARCHITECTURE.md#visible-activity-and-waiting).
+
+- Waiting uses a live CLI process. The agent skill waits and replans
+  after handoff. Strict ordering between agents and resuming closed
+  host sessions remain deferred.
+- The activity window links to the staging directory for inspection.
+  Never automatically publish or delete abandoned workbooks.
+- Windows tests use placeholder files. The isolated desktop probe
+  exercised simultaneous Codex and Claude waiters and a nonactivating
+  notice. See `.tmp/activity-explorer/` for local screenshots and probe
+  output. Real Excel interaction and cloud storage remain unverified.
+- Next release step: certify and publish only on an explicit release
+  request under the [runbook](docs/release.md).
 
 ## Open decisions
 
