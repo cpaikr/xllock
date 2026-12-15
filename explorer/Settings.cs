@@ -22,7 +22,7 @@ internal sealed class Settings : Form
         return option;
     }
 
-    internal Settings(CheckState menuState, CheckState appState, Action<bool?, bool?> apply)
+    internal Settings(CheckState menuState, CheckState appState, Action<bool?, bool?> apply, bool removalOnly = false)
     {
         Text = "xllock 설정";
         StartPosition = FormStartPosition.CenterScreen;
@@ -52,6 +52,15 @@ internal sealed class Settings : Form
         AcceptButton = save;
         CancelButton = close;
         Action refresh = () => {
+            if (removalOnly)
+            {
+                menu.Enabled = menuState != CheckState.Unchecked;
+                app.Enabled = appState != CheckState.Unchecked;
+                status.Text = "설치를 확인할 수 없습니다. 기존 설정만 해제할 수 있습니다.";
+                save.Enabled = menuState != menu.CheckState && !menu.Checked ||
+                               appState != app.CheckState && !app.Checked;
+                return;
+            }
             save.Enabled = menu.CheckState != menuState || app.CheckState != appState;
             status.Text = menu.CheckState == CheckState.Indeterminate || app.CheckState == CheckState.Indeterminate
                 ? "일부만 등록된 항목은 체크 후 적용하면 복구됩니다."

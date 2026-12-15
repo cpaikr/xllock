@@ -122,7 +122,7 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $bundleDirectory $installerName), $installer, $utf8)
 
         # Existing clients reject any archive containing a second executable.
-        & (Join-Path $PSScriptRoot 'build-explorer.ps1') -OutputPath (Join-Path $bundleDirectory $launcherName)
+        & (Join-Path $PSScriptRoot 'build-explorer.ps1') -OutputPath (Join-Path $bundleDirectory $launcherName) -Cli $executable
 
         $checksumText = -join (@($archiveName, $installerName, $launcherName) |
                 ForEach-Object { "$(Get-Sha256 (Join-Path $bundleDirectory $_))  $_`n" })

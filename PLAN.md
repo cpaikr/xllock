@@ -640,6 +640,48 @@ Decisions and checks on 2026-12-15:
   local folders only. After release, verify on a consenting test account,
   then update all participating agents and the skill together.
 
+### M8 - standalone Explorer download (v0.2.2)
+
+The v0.2.1 release at 095cb7f passed main CI and the published asset
+checks. Launching its GUI alone from the downloaded release reproduced
+the missing-sibling error on Apply. A CLI elsewhere on PATH cannot fix it.
+
+1. Embed the matching CLI, version, checksum and license in the GUI asset.
+   Keep the CLI archive, receipt, command contracts and release inventory.
+2. On first launch install per user offline, reuse a managed installation,
+   verify before replacement, coordinate with upgrade and roll back errors.
+   Refuse foreign files and downgrades. Register only the stable path.
+   No automatic PATH, default association or registry changes on install.
+3. Run the downloaded executable in isolation with disposable destinations.
+   Check a renamed download, Korean and spaced paths, missing or unrelated
+   siblings, repeat launch, repair, upgrade, failure and source removal.
+   Verify the installed receipt and checksums against the CLI release.
+4. Review independently, update instructions, run local checks and certify
+   the GitHub candidate, main CI and public downloads. Do not install on
+   the user's account or touch real workbooks.
+
+M8 checks on 2026-12-15:
+
+- The release build includes the CLI and license. Setup is independent
+  of PowerShell and PATH. The user confirms the destination and chooses
+  the Explorer options separately. Registered opens reuse the installed
+  GUI and CLI. The existing archive installer remains available.
+- Independent review found that a destination might change while awaiting
+  confirmation. Snapshot the files, recheck under the upgrade lock and
+  before replacement, then roll back a failed update. Cancellation creates
+  no folder. Accept path case differences. Permit removing an existing
+  registration even if CLI validation fails.
+- Tested with the assembled GUI against temporary paths and fake keys.
+  Actual windows under `.tmp/standalone/` showed the confirmation, both
+  Explorer options after a 0.2.1 upgrade and settings on a repeat launch.
+  The updated CLI reported 0.2.2. No real account registration or default
+  app changes. Explorer placement remains unverified.
+- Format, clippy and 102 Rust tests passed (`.tmp/release-47684/`).
+  The first run observed a 420 ms wait despite correct serialization.
+  Synchronize on the second writer's wait signal before timing. Offline
+  release fixtures passed 21 cases. Build and verify the release in
+  `target/publish/0.2.2/` and check public assets against the source tag.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file

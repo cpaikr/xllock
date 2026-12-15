@@ -162,6 +162,7 @@ try {
         throw 'Explorer launcher identity or checksum mismatch.'
     }
     $installedLauncher = Join-Path $binDirectory 'xllock-explorer.exe'
+    & (Join-Path $repositoryRoot 'explorer/tests/test-bootstrap.ps1') -Launcher $launcher -Cli $executable
     $badList = Join-Path $workDirectory 'bad-launcher-SHA256SUMS'
     [IO.File]::WriteAllText($badList, (Get-Content -LiteralPath $checksums -Raw).Replace($expected, ('0' * 64) + '  xllock-explorer.exe'))
     $rejected = $false

@@ -93,6 +93,7 @@ internal static class RegistrationTests
         const string progId = @"Software\Classes\xllock.Workbook";
         const string capabilities = @"Software\xllock\Capabilities";
         var store = new Fake();
+        Assert(Registration.InstalledLauncher(store) == null);
         Registration.Apply(store, Launcher, false, false);
         Assert(store.Keys.Count == 0);
         using (var settings = new Settings(CheckState.Unchecked, CheckState.Unchecked,
@@ -111,6 +112,7 @@ internal static class RegistrationTests
             Assert(store.Keys.Count == 0);
         }
         Registration.Apply(store, Launcher, true, null);
+        Assert(Registration.InstalledLauncher(store) == Launcher);
         CheckInstalled(store);
         Registration.Apply(store, Launcher, true, null);
         CheckInstalled(store);
@@ -128,6 +130,12 @@ internal static class RegistrationTests
         CheckInstalled(store);
         Registration.Apply(store, Launcher, null, true);
         Assert(store.Keys.Count == 13);
+        Assert(Registration.InstalledLauncher(store) == Launcher);
+        var cmd = store.Read(Root + ".xlsx" + Command);
+        string original = cmd[""];
+        cmd[""] = original.Replace("My Tools", "Other");
+        Reject<InvalidOperationException>(() => Registration.InstalledLauncher(store));
+        cmd[""] = original;
         for (int i = 1; i <= 13; i++)
         {
             store.FailAt = i;
@@ -140,6 +148,7 @@ internal static class RegistrationTests
         Assert(store.Keys.Count == 13);
         Registration.Apply(store, Launcher, false, null);
         Assert(store.Keys.Count == 7);
+        Assert(Registration.InstalledLauncher(store) == Launcher);
         Assert(store.Read(registered)["xllock"] == capabilities);
         foreach (string ext in new[] { ".xlsx", ".xlsm", ".xlsb" })
             Assert(store.Read(capabilities + @"\FileAssociations")[ext] == "xllock.Workbook");

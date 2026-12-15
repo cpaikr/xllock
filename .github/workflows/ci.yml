@@ -64,5 +64,6 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/build-explorer.ps1 -OutputPath .tmp/ci/xllock-explorer.exe
+          ./explorer/tests/test-bootstrap.ps1 -Launcher .tmp/ci/xllock-explorer.exe -Cli target/debug/xllock.exe
           ./scripts/test-registration.ps1 -BinDirectory target/debug
           ./explorer/tests/test-ui.ps1 -BinDirectory target/debug

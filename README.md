@@ -37,7 +37,8 @@ hook that runs after every shell command in an agent session: it prints
 nothing when all is well and reports each new stray version once, on
 stderr with exit status 2, so the session that saved it can redo the write.
 
-Windows x64 **0.2.1** adds [Explorer editing](#edit-from-explorer),
+Windows x64 **0.2.2** ships a [single Explorer download](#edit-from-explorer).
+Version 0.2.1 introduced Explorer editing,
 manual priority, a final publication check and same-name edit detection.
 Use the matching [agent skill](skills/xllock) and update **all** writers.
 Older versions cannot yield to a waiting person.
@@ -48,10 +49,14 @@ the design as built.
 
 ## Edit from Explorer
 
-Use desktop Excel and a trusted local folder. [Install](#install) with
-`-Explorer` in a stable path without a `%`, then double-click
-**xllock-explorer.exe**. Choose either or both settings and click **적용**.
-No terminal or administrator rights are needed for everyday editing.
+1. Download **[xllock-explorer.exe](https://github.com/cpaikr/xllock/releases/latest/download/xllock-explorer.exe)**
+   on Windows x64. This one file includes the CLI. Use desktop Excel and
+   trusted local workbooks. Release binaries are unsigned.
+2. Double-click the download and confirm the installation folder. Setup
+   runs offline for the current user and opens **xllock 설정**. You can
+   delete the download after closing settings. No terminal, extraction
+   or administrator rights are needed.
+3. Choose either or both settings and click **적용**.
 
 - **탐색기에 ‘xllock으로 편집’ 추가** adds a right-click command for
   .xlsx, .xlsm and .xlsb (Windows 11 may put it under **Show more options**).
@@ -67,7 +72,14 @@ No terminal or administrator rights are needed for everyday editing.
   The launcher rejects network paths, owner files and internal staging
   paths. Keep Excel as the default if you need to open network files.
 
+To change settings, run `xllock-explorer.exe` again. The default location
+is `%LOCALAPPDATA%\xllock\bin`. Setup reuses a registered installation,
+or an existing managed CLI in the default folder or
+`%USERPROFILE%\.local\bin`. For a custom, unregistered CLI installation,
+use the [PowerShell installer](#install) with the same `-BinDirectory`.
+
 To remove either option, reopen the launcher, clear the box and apply.
+If CLI validation fails, use the offered removal-only settings.
 Switch any defaults back to Excel in Windows first. Remove both options
 before moving or deleting the launcher.
 
@@ -114,6 +126,12 @@ waiting, even if the filename is unchanged, and replan against those bytes.
 
 ## Install
 
+For Explorer, use the [single download](#edit-from-explorer). Setup
+leaves PATH alone. Agents can use the installed CLI by its full path or
+add the installation folder to PATH as described below.
+
+### PowerShell installation
+
 Windows x64 only. Releases are on the
 [GitHub Releases](https://github.com/cpaikr/xllock/releases) page and need no
 login or Excel. Each holds `xllock-<version>-win32-x64.tar.gz` (`xllock.exe`
@@ -133,8 +151,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 `
   -Archive ".\$archive" -Checksums ".\SHA256SUMS"
 ```
 
-To include or refresh Explorer support, run these additional commands
-from the same folder after closing manual edits. The installer verifies
+To include or refresh Explorer support in a scripted installation, run
+these commands in the same folder after closing manual edits.
+The installer verifies
 the separate launcher checksum and installs it beside the CLI. It leaves
 Windows settings unchanged. Open the launcher to [configure it](#edit-from-explorer).
 
@@ -193,9 +212,13 @@ Release binaries are not code-signed.
 
 ## Upgrade
 
+Close manual edits and run the [latest Explorer download](#edit-from-explorer)
+to update a managed pair in place. The menu and Default Apps registration
+keep their existing paths. Launching the installed GUI again can repair a
+missing CLI from its embedded copy. Setup preserves newer versions and
+refuses to replace a mismatched CLI or invalid receipt. Inspect the files
+before using the PowerShell installer to repair a damaged installation.
 `xllock upgrade` manages only `xllock.exe` and its receipt.
-To update both programs, use the [installer](#install) with `-Explorer`
-at the existing path. This preserves the menu and Default Apps registration.
 Check `xllock --version` from each agent's environment. A launcher paired
 with a newer CLI cannot change an older executable found on an agent's PATH.
 

@@ -16,13 +16,14 @@ A release `vX.Y.Z` holds exactly these files, built by
 |---|---|
 | `xllock-X.Y.Z-win32-x64.tar.gz` | `xllock.exe` and `LICENSE.md` |
 | `install.ps1` | the versioned CLI installer with optional `-Explorer` |
-| `xllock-explorer.exe` | optional Windows GUI, built from the top-level C# files in `explorer/` |
+| `xllock-explorer.exe` | standalone Windows GUI with the release CLI and license embedded |
 | `SHA256SUMS` | one `<sha256>  <name>` line for each file above |
 | `release-manifest.json` | version, tag, source commit, and the archive's target and digest |
 
 The CLI installer and `xllock upgrade` reject a second executable in the
-archive. The launcher ships separately. Only `install.ps1 -Explorer`
-verifies and installs the companion from beside the archive. Close manual
+archive. Ship the self-installing GUI separately. The build embeds the
+same CLI bytes as the archive. `install.ps1 -Explorer` also supports
+scripted installation from beside the archive. Close manual
 edits before reinstalling. `upgrade` manages the CLI and receipt only.
 Before moving the launcher, switch defaults back to Excel and remove both
 Explorer options with the old copy. The test
@@ -34,14 +35,17 @@ Every run of the **Release** workflow, candidate or tagged:
 
 1. runs the CI checks (`cargo fmt --check`,
    `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`
-   and the Explorer build, registration and UI tests) on the source
-   commit by calling `ci.yml`;
+   and the Explorer build, standalone setup, registration and UI tests)
+   on the source commit by calling `ci.yml`;
 2. reads the version from `Cargo.toml` and, for a tagged run, requires the
    tag to equal `v<version>`;
 3. runs `scripts/publish.ps1 <version>` on `windows-2025`, which builds the
    CLI and launcher, packs the bundle, installs the archive through the
    bundled installer, checks the separate launcher checksum and tests
-   the installed CLI including compatibility with manual editing;
+   the installed CLI including compatibility with manual editing. The
+   [standalone test](../explorer/tests/BootstrapTests.cs) loads the actual
+   GUI asset from a renamed copy, exercises its installer in a scratch
+   folder and compares the CLI with the archive installation;
 4. checks the bundle with
    [`scripts/complete-github-release.ps1`](../scripts/complete-github-release.ps1)
    `-VerifyOnly`: the exact file inventory, the archive contents, the
@@ -170,9 +174,9 @@ can still change releases by hand.
 Build and certify a bundle, then check it as the workflow does:
 
 ```powershell
-pwsh -NoProfile -File .\scripts\publish.ps1 0.2.1
+pwsh -NoProfile -File .\scripts\publish.ps1 0.2.2
 pwsh -NoProfile -File .\scripts\complete-github-release.ps1 -VerifyOnly `
-  -Directory target\publish\0.2.1 -Version 0.2.1 -Sha (git rev-parse HEAD)
+  -Directory target\publish\0.2.2 -Version 0.2.2 -Sha (git rev-parse HEAD)
 ```
 
 Exercise the publisher on hand-made bundles and a fake `gh`, without

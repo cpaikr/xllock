@@ -1,7 +1,7 @@
 # Architecture
 
-**Status: v0.2.1 adds Explorer editing and publication
-guards to the five existing commands and v0.2.0 edit messages.**
+**Status: v0.2.2 adds standalone installation to the v0.2.1 Explorer
+launcher. The CLI process and upgrade contracts are unchanged.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
@@ -92,8 +92,25 @@ root folder under the system temp folder and nothing else.
 ## Explorer and `xllock manual`
 
 The separate [launcher](explorer/Launcher.cs) is a Windows GUI built with
-the desktop .NET Framework compiler. With no arguments it opens
-[settings](explorer/Settings.cs). Each Windows user can independently
+the desktop .NET Framework compiler. Its resources include the CLI and
+license. With no arguments [setup](explorer/Bootstrap.cs) resolves the
+registered launcher, a managed custom installation running in place,
+then the standard or alternate managed location described in the
+[installation guide](README.md#edit-from-explorer). For a fresh install
+it uses the standard folder. A download opened with a document also
+resolves the installed pair. Registered document opens skip installation.
+
+Setup coordinates with `upgrade` through `.xllock-upgrade.lock`. It checks
+the receipt and existing bytes, confirms changes, then stages both files
+and the same CLI receipt the installer writes. It checks the embedded
+digest and manual protocol before replacing files with rollback backups.
+The hash detects corruption. It cannot authenticate an unsigned download.
+An interrupted process can leave an incomplete installation. Inspect
+the staging directory and repair via the versioned installer if needed.
+The CLI archive still contains just one executable.
+
+The [settings window](explorer/Settings.cs) uses the stable installation
+path even while running from Downloads. Each Windows user can independently
 register three single-selection, non-default verbs under
 `HKCU\Software\Classes\SystemFileAssociations\.<ext>\shell\xllock.edit`.
 The other option registers `xllock.Workbook` with a quoted open command,

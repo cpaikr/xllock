@@ -5,9 +5,9 @@
 - This repository owns the `xllock` CLI, which lets one writer at a time save
   the next version of a timestamp-versioned Excel workbook, and the `xllock`
   agent skill that drives it. The optional companion in `explorer/` owns
-  per-user Explorer settings, the GUI, copying to staging and opening a fresh
-  Excel instance. Windows owns default choices. Never attach to or terminate
-  an existing Excel instance.
+  offline per-user installation, Explorer settings, the GUI, copying to
+  staging and opening a fresh Excel instance. Windows owns default choices.
+  Never attach to or terminate an existing Excel instance.
 - The CLI never starts Excel, never uses COM, and never parses, modifies, or
   deletes a workbook. `run`, `manual` and `status` list files, hash them,
   hold a lock and write only under `.xllock/`, never touching the

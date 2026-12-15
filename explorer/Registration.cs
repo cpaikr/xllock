@@ -96,7 +96,7 @@ internal static class Registration
     sealed class Entry
     {
         internal readonly string Path;
-        readonly Values Data;
+        internal readonly Values Data;
         readonly string only;
 
         internal Entry(string path, Values data)
@@ -237,19 +237,50 @@ internal static class Registration
     [DllImport("shell32.dll")]
     static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
 
-    internal static void Configure()
+    internal static string InstalledLauncher()
+    {
+        return InstalledLauncher(new UserKeys());
+    }
+
+    internal static string InstalledLauncher(IKeys keys)
+    {
+        string installed = null;
+        foreach (var entry in Menu("").Concat(Candidate("")))
+        {
+            if (!entry.Path.EndsWith(@"\command", StringComparison.Ordinal)) continue;
+            Values key = keys.Read(entry.Path, null);
+            if (key == null) continue;
+            string command;
+            string suffix = entry.Data[""].Substring(1);
+            if (key.Count != 1 || !key.TryGetValue("", out command) ||
+                !command.StartsWith("\"", StringComparison.Ordinal) ||
+                !command.EndsWith(suffix, StringComparison.Ordinal) || command.Length <= suffix.Length + 1)
+                throw Conflict(entry.Path);
+            string path = command.Substring(1, command.Length - suffix.Length - 1);
+            if (!String.Equals(Path.GetFileName(path), "xllock-explorer.exe", StringComparison.OrdinalIgnoreCase)
+                || installed != null && !String.Equals(installed, path, StringComparison.OrdinalIgnoreCase))
+                throw Conflict(entry.Path);
+            installed = path;
+        }
+        return installed;
+    }
+
+    internal static void Configure(string path, bool removalOnly = false)
     {
         bool created;
         using (var mutex = new Mutex(false, @"Local\xllock.explorer.configure", out created))
         {
             if (!created) throw new InvalidOperationException("다른 창에서 설정을 변경하고 있습니다.");
             var keys = new UserKeys();
-            var path = Application.ExecutablePath;
             using (var dialog = new Settings(State(keys, Menu(path)), State(keys, Candidate(path)), (menu, candidate) => {
-                if (menu == true || candidate == true) CheckCli(Application.StartupPath);
+                if (menu == true || candidate == true)
+                {
+                    if (removalOnly) throw new InvalidOperationException("기존 설정만 해제할 수 있습니다.");
+                    CheckCli(Path.GetDirectoryName(path));
+                }
                 Apply(keys, path, menu, candidate);
                 SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED
-            }))
+            }, removalOnly))
                 dialog.ShowDialog();
         }
     }

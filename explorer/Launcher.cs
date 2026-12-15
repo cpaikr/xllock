@@ -72,9 +72,9 @@ internal sealed class Launcher : IDisposable
     readonly Task<string> response;
     readonly JavaScriptSerializer json = new JavaScriptSerializer();
 
-    internal Launcher(string path)
+    internal Launcher(string path, string dir = null)
     {
-        string dir = AppDomain.CurrentDomain.BaseDirectory;
+        if (dir == null) dir = AppDomain.CurrentDomain.BaseDirectory;
         broker = Process.Start(new ProcessStartInfo(Path.Combine(dir, "xllock.exe"),
             "manual --series \"" + path + "\"") {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir,
@@ -238,10 +238,28 @@ internal sealed class Launcher : IDisposable
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            if (args.Length == 0) { Registration.Configure(); return 0; }
+            if (args.Length == 0)
+            {
+                string installed;
+                try { installed = Bootstrap.Install(); }
+                catch (IOException error)
+                {
+                    string registered = Registration.InstalledLauncher();
+                    if (registered == null) throw;
+                    if (MessageBox.Show(error.Message + "\n\n기존 설정을 해제하는 창을 열까요?", "xllock 설정",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                        Registration.Configure(registered, true);
+                    return 1;
+                }
+                if (installed != null) Registration.Configure(installed);
+                return 0;
+            }
             bool open;
             string path = Selection(args, out open);
-            using (var client = new Launcher(path)) client.Run(path, new Desktop(() => !client.broker.HasExited), open);
+            string launcher = Bootstrap.Install(true);
+            if (launcher == null) return 0;
+            using (var client = new Launcher(path, Path.GetDirectoryName(launcher)))
+                client.Run(path, new Desktop(() => !client.broker.HasExited), open);
             return 0;
         }
         catch (Exception e)
