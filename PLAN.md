@@ -718,6 +718,18 @@ M9 checks on 2026-12-15:
   the published assets before upgrading the local managed pair. Keep
   the new menu opt-in and preserve the existing Windows default.
 
+### Personal macros in manual edits (v0.2.3)
+
+On 2026-12-15 a fresh COM Excel had the expected StartupPath and zero
+workbooks. With StartupPath substituted in a test build, two overlapping
+desktop sessions opened the same macro-free PERSONAL.xlsb hidden and
+read-only. Hiding a visible window dirtied it, so preserve a clean Saved
+flag. Both sessions saved and confirmed closure of their own test copy.
+Explorer UI and standalone tests passed. Local 0.2.2 launcher patched
+separately, with backup and harness under `.tmp/personal/`. Actual user
+VBA execution and trust decisions remain unverified. Certify the combined
+Explorer build with the M9 checks above.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file

@@ -49,6 +49,7 @@ internal sealed class ExcelSession : IDisposable
         catch (COMException) { close.UncertainSave = true; }
     }
     internal string LastPath { get; private set; }
+    internal bool PersonalUnavailable { get; private set; }
 
     internal ExcelSession(string path, bool readOnly)
     {
@@ -72,6 +73,7 @@ internal sealed class ExcelSession : IDisposable
             if (((dynamic)books).Count != 0)
                 throw new InvalidOperationException("새 Excel 창에 다른 파일이 열려 있어 중단했습니다.");
             book = OpenChecked(app, books, path, readOnly);
+            if (!readOnly) PersonalUnavailable = !LoadPersonal(app, books);
             ComEventsHelper.Combine(book, Events, 1546, new BeforeClose(OnClose));
             ComEventsHelper.Combine(book, Events, 2900, new Action<bool>(AfterSave));
             app.Visible = true;
@@ -81,6 +83,45 @@ internal sealed class ExcelSession : IDisposable
             Dispose();
             throw new IOException("Excel에서 파일을 열 수 없습니다. 데스크톱 Excel과 파일 권한을 확인하세요.\n" + e.Message, e);
         }
+    }
+
+    // COM startup skips XLSTART. Only the user's personal macro workbook
+    // gets Excel's interactive trust policy, never the staged document.
+    internal static bool LoadPersonal(dynamic app, dynamic collection)
+    {
+        string startup = (string)app.StartupPath;
+        if (String.IsNullOrEmpty(startup) || !Path.IsPathRooted(startup)
+            || startup.StartsWith(@"\\")) return true;
+        string path = Path.Combine(startup, "PERSONAL.xlsb");
+        if (!File.Exists(path)) return true;
+
+        int original = (int)app.AutomationSecurity;
+        bool events = (bool)app.EnableEvents;
+        try
+        {
+            app.EnableEvents = false;
+            try
+            {
+                app.AutomationSecurity = 2; // msoAutomationSecurityByUI
+                dynamic personal = collection.Open(path, UpdateLinks: 0, ReadOnly: true,
+                    IgnoreReadOnlyRecommended: true, Notify: false, AddToMru: false);
+                if (personal == null || !(bool)personal.ReadOnly ||
+                    !String.Equals((string)personal.FullName, path, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                dynamic window = personal.Windows[1];
+                if (window.Visible)
+                {
+                    // Hiding a visible window alone marks the book dirty.
+                    bool clean = (bool)personal.Saved;
+                    window.Visible = false;
+                    if (clean) personal.Saved = true;
+                }
+                return true;
+            }
+            catch (COMException) { return false; }
+            finally { app.AutomationSecurity = original; }
+        }
+        finally { app.EnableEvents = events; }
     }
 
     internal static object OpenChecked(dynamic app, dynamic collection, string path, bool readOnly)

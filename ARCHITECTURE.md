@@ -1,6 +1,6 @@
 # Architecture
 
-**Status: v0.2.3 adds read-only browsing to the standalone Explorer
+**Status: v0.2.3 adds read-only browsing and personal macros for edits to the Explorer
 launcher. The CLI process and upgrade contracts are unchanged.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
@@ -171,6 +171,11 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    [Workbooks.Open](https://learn.microsoft.com/en-us/office/vba/api/excel.workbooks.open)
    and [AutomationSecurity](https://learn.microsoft.com/en-us/office/vba/api/excel.application.automationsecurity)
    for the Excel 4.0 macro exception. Never quit or kill this process.
+   After verifying a writable copy, open only `StartupPath\PERSONAL.xlsb`
+   read-only with AutomationSecurityByUI and events off, then hide its
+   window and restore both settings before tracking saves. A COM failure
+   opening this optional book leaves editing available with a warning.
+   Read-only sessions and automation children do not use this step.
 5. Track the workbook's COM identity across saves. AfterSave captures
    Save As even before the next poll. BeforeClose alone cannot prove
    closure because it can be cancelled. Require closure evidence as well

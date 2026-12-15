@@ -112,6 +112,11 @@ before moving or deleting the launcher.
 
 For stamped files the launcher disables automatic link updates and requests
 macro disabling on open. Excel 4.0 macros may still prompt.
+Starting with 0.2.3, writable Explorer sessions also open
+`PERSONAL.xlsb` from Excel's startup folder hidden and read-only under
+your Excel macro policy. Workbook events are suppressed during that open.
+Edit your personal macros separately in ordinary Excel. Read-only views
+skip this step.
 Workbooks relying on relative paths, links, macros or a particular filename
 need special care because the working folder and name change. Use one
 machine and local storage. Cloud sync and shared folders are unsupported.

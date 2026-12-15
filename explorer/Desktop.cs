@@ -165,6 +165,8 @@ internal sealed class Desktop : Launcher.IDesktop
             using (var timer = new Timer { Interval = 600 })
             {
                 dialog.Controls["title"].Text = readOnly ? "읽기 전용으로 열었습니다" : "Excel에서 편집 중입니다";
+                if (excel.PersonalUnavailable)
+                    dialog.Controls["title"].Text = "편집 중 - PERSONAL.xlsb를 열지 못했습니다";
                 // Keep the source and destination visible on stale selections.
                 // A timer pumps the STA between COM calls, including modal saves.
                 dialog.TopMost = true;

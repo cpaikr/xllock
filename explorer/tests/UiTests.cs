@@ -13,6 +13,11 @@ internal sealed class UiTests : Launcher.IDesktop
 
     // Substitute for Excel's late-bound automation objects.
     public int AutomationSecurity { get; set; }
+    public bool EnableEvents { get; set; }
+    public string StartupPath { get { return dir; } }
+    public UiTests Windows { get { return this; } }
+    public bool Visible { get; set; }
+    public bool Saved { get; set; }
     public bool ReadOnly { get; set; }
     public UiTests Application { get { return this; } }
     public bool Ready { get; set; }
@@ -38,7 +43,13 @@ internal sealed class UiTests : Launcher.IDesktop
     public object Open(string path, int UpdateLinks, bool ReadOnly, bool IgnoreReadOnlyRecommended,
                        bool Notify, bool AddToMru)
     {
-        Check(AutomationSecurity == 3 && UpdateLinks == 0 && !Notify && !AddToMru && IgnoreReadOnlyRecommended);
+        Check(UpdateLinks == 0 && !Notify && !AddToMru && IgnoreReadOnlyRecommended);
+        if (path == Path.Combine(dir, "PERSONAL.xlsb"))
+        {
+            Check(AutomationSecurity == 2 && !EnableEvents && ReadOnly);
+            if (mode == "failed") throw new System.Runtime.InteropServices.COMException();
+        }
+        else Check(AutomationSecurity == 3);
         FullName = path;
         this.ReadOnly = mode == "mismatch" ? !ReadOnly : ReadOnly;
         return this;
@@ -245,6 +256,21 @@ internal sealed class UiTests : Launcher.IDesktop
                 try { ExcelSession.OpenChecked(test,test,test.latest,readOnly); throw new Exception("accepted wrong mode"); }
                 catch (IOException) { Check(test.AutomationSecurity == 1); }
             }
+            test.FullName = null;
+            test.AutomationSecurity = 1;
+            test.EnableEvents = test.Visible = true;
+            Check(ExcelSession.LoadPersonal(test, test));
+            Check(test.FullName == null);
+            string personal = Path.Combine(test.dir, "PERSONAL.xlsb");
+            File.WriteAllText(personal, "fixture");
+            test.mode = "normal";
+            Check(ExcelSession.LoadPersonal(test, test));
+            Check(test.FullName == personal && !test.Visible && test.EnableEvents && test.AutomationSecurity == 1);
+            test.mode = "failed";
+            test.EnableEvents = false;
+            test.AutomationSecurity = 3;
+            Check(!ExcelSession.LoadPersonal(test, test));
+            Check(!test.EnableEvents && test.AutomationSecurity == 3);
             test.ExploreRoutes();
             test.Routes();
             foreach (var action in new[] { "noSave", "unavailable", "cancel", "read", "saveAs",
