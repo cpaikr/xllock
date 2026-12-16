@@ -37,9 +37,11 @@ hook that runs after every shell command in an agent session: it prints
 nothing when all is well and reports each new stray version once, on
 stderr with exit status 2, so the session that saved it can redo the write.
 
-Windows x64 **0.2.6** adds live editing indicators, activity and wait
-notifications to the [Explorer companion](#edit-from-explorer).
-Install the matching CLI and launcher together to use these features.
+**0.3.0** asks how to group different suffixes before selecting a base.
+Update the Windows CLI, [Explorer companion](#edit-from-explorer) and
+[agent skill](skills/xllock) together. A 0.2.x CLI ignores saved grouping
+decisions and can select a different workbook when used on its own.
+Live editing indicators, activity and wait notifications arrived in 0.2.6.
 Version 0.2.1 introduced Explorer editing,
 manual priority, a final publication check and same-name edit detection.
 Use the matching [agent skill](skills/xllock) and update **all** writers.
@@ -48,6 +50,41 @@ Older versions cannot yield to a waiting person.
 `xllock --help` is the command reference. [PLAN.md](PLAN.md) owns the decisions,
 milestones, and next action. [ARCHITECTURE.md](ARCHITECTURE.md) describes
 the design as built.
+
+## When names differ after the timestamp
+
+For new exports put the identifying text first, for example
+`Lead_A_261210_1600.xlsx` and `Lead_B_261210_1600.xlsx`. Existing files
+can keep their names. When `Lead_261210_1600_A.xlsx` and
+`Lead_261210_1600_B.xlsx` appear together, xllock asks whether they are
+separate workbooks. This also applies when the timestamps differ or
+one file has no suffix.
+
+- **별개 파일로 관리** gives each suffix its own latest version, writer
+  lock and queue. Future suffixes get independent groups automatically.
+- **같은 파일의 버전으로 관리** treats the listed suffixes as one history.
+  The highest timestamp wins, with filename order breaking ties.
+  A new suffix requires another decision.
+- **선택한 파일 읽기 전용** opens just the selected file without saving
+  a decision. **취소** closes the prompt.
+
+The choice applies to that folder, prefix and extension in Explorer and
+the CLI. Change it via **xllock 작업 현황 > 버전 그룹 설정** when no one
+is editing or queued. No workbook gets renamed or combined.
+
+```powershell
+$file = 'Lead_261210_1600_A.xlsx'
+$group = (xllock series show --series $file | ConvertFrom-Json).result
+$group.members
+# After confirming that these are independent workbooks
+xllock series split --by suffix --series $file --expect-revision $group.revision
+xllock status --series $file
+```
+
+For versions of one workbook, use `xllock series join --series $file
+--expect-revision $group.revision` with a fresh review of the list.
+`series_ambiguous` blocks automatic selection, including `run --base`.
+On `series_changed` inspect the new list before retrying.
 
 ## Edit from Explorer
 

@@ -20,9 +20,32 @@ to start, or the user asks to install or update it (`xllock upgrade --check`,
 `xllock --help` and `xllock run --help` are the syntax authority for the
 installed version.
 
+## Confirm the workbook group
+
+Use the original requested path for every lookup and retry. With a CLI
+older than 0.3.0, stop before planning or writing when suffixes differ
+or a saved group rule exists. Older clients ignore grouping decisions.
+Require a compatible CLI for those files.
+
+On `series_ambiguous` from any command, run
+`xllock series show --series <requested path>`. Inspect `result.members`
+and retain `result.revision`. The decision covers the entire list in
+this folder for that prefix and extension. If the user has already
+specified how to group these files, use that decision. Otherwise ask
+once. Never infer the answer from filename order, timestamps or contents.
+
+- Separate workbooks per suffix, including future suffixes: `xllock series
+  split --by suffix --series <path> --expect-revision <revision>`.
+- Versions of one workbook for the listed suffixes: `xllock series join
+  --series <path> --expect-revision <revision>`.
+
+On `locked` wait for editing and queues to clear. On `series_changed`
+review a fresh list. After a decision restart with `status` and reread
+the resolved base. Never use `--base` to bypass an uncertain grouping.
+
 ## Write a new version
 
-1. Run `xllock status --series <any version>`. If `manualRequested` or
+1. Run `xllock status --series <requested path>`. If `manualRequested` or
    `lock.held` is true, wait for the person or other agent. From 0.2.6 use
 
    ```text
@@ -95,6 +118,8 @@ Exit 0 is success, 1 a failure with `error.code`, 2 an invalid invocation.
 | `locked` | Check `details.holder.message` and return to step 1. Wait before replanning |
 | `base_moved` | Review `details.publications`, reread the actual latest bytes and replan only what remains. The filename can match when `details.bytesChanged` is true |
 | `open_elsewhere` | Finish other work, then ask the person once to save and close the files in `details.open`; never edit their open workbook |
+| `series_ambiguous` | Follow [Confirm the workbook group](#confirm-the-workbook-group) before planning |
+| `series_changed` | Check the updated rule and candidate names, then repeat status and replan |
 | `ambiguous_latest` | Ask which version is current; retry with `--base <file>` |
 | `no_series` | Fix the path (`details.reason`); `no_later_stamp` has no fix, report it |
 | `child_failed` | Read the command's output on stderr; nothing was published. If `details.baseChanged` is true, also act as for `base_modified` |

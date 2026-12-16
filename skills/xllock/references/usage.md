@@ -6,7 +6,10 @@ A series is every file in one folder whose names differ only by the last
 `_YYMMDD_HHMM` stamp before the extension or before a `_` suffix, ignoring
 case: `Lead_261210_1600.xlsx`, `Lead_261210_2042.xlsx`. Members are `.xlsx`,
 `.xlsm`, and `.xlsb`; each extension is its own series. Name a series by the
-path of any version, existing or not.
+path of the requested version. From 0.3.0, mixed suffixes including an
+absent suffix require a [group decision](../SKILL.md#confirm-the-workbook-group).
+Split groups report `series.suffix`, including the leading underscore
+or the empty string. Joined groups cover only the confirmed suffixes.
 
 The output keeps the base's spelling with a new stamp
 (`Lead_261210_1600_review.xlsx` gives `Lead_261210_1642_review.xlsx`): the
@@ -22,8 +25,8 @@ newest), `baseSha256` (null when unreadable), `manualRequested` (waiting
 or editing), `lock` (`held`, and `holder` while held), `waiters` (from 0.2.6),
 `openElsewhere`, `ambiguousLatest`, `staged` (inactive copies, including
 unchanged and interrupted edits), and the last 10
-`ledger` entries. It fails only with `no_series`, `invalid_invocation`, or
-`io_error`.
+`ledger` entries. It can fail with `series_ambiguous`, `series_changed`,
+`no_series`, `invalid_invocation` or `io_error`.
 
 ## Activity and waiting (0.2.6)
 
