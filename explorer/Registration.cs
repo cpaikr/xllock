@@ -234,6 +234,7 @@ internal static class Registration
     {
         CheckCommand(directory, "manual");
         CheckCommand(directory, "activity");
+        CheckCommand(directory, "series split");
     }
 
     static void CheckCommand(string directory, string command)
@@ -250,7 +251,7 @@ internal static class Registration
                 if (process.WaitForExit(10000) && process.ExitCode == 0 && help.Result.Contains("--series")) return;
             }
         }
-        throw new InvalidOperationException("편집과 작업 현황을 지원하는 xllock.exe를 실행기와 같은 폴더에 두세요.");
+        throw new InvalidOperationException("편집과 작업 현황, 버전 그룹 설정을 지원하는 xllock.exe를 실행기와 같은 폴더에 두세요.");
     }
 
     [DllImport("shell32.dll")]

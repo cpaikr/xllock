@@ -14,6 +14,9 @@ internal sealed class UiTests : Launcher.IDesktop
     int saveAsNotices;
     Action<string> viewing;
     Process waiter;
+    string choiceFile, otherFile;
+    Series.Choice groupChoice;
+    int prompts;
 
     // Substitute for Excel's late-bound automation objects.
     public int AutomationSecurity { get; set; }
@@ -67,6 +70,11 @@ internal sealed class UiTests : Launcher.IDesktop
 
     public string Older(string path, string current)
     {
+        if (mode == "group")
+        {
+            Check(path == choiceFile && current == otherFile && groupChoice == Series.Choice.Join);
+            return "read";
+        }
         Check(path == selected && current == latest);
         if (mode == "oldCancel") return null;
         if (mode == "oldRead") return "read";
@@ -76,6 +84,15 @@ internal sealed class UiTests : Launcher.IDesktop
 
     public string Choose(Launcher.Turn busy, string exactRead, Func<Task<string>> wait)
     {
+        if (mode == "group")
+        {
+            Check(busy.open == Path.GetFileName(choiceFile) && exactRead == choiceFile);
+            var pending = wait();
+            File.WriteAllText(otherFile, "other");
+            external.Dispose();
+            Check(pending.Wait(10000) && pending.Result == null);
+            return "";
+        }
         Check(busy.open == Path.GetFileName(latest));
         if (mode == "busyRead") { Check(exactRead == selected); return "read"; }
         if (mode == "cancel") return null;
@@ -89,6 +106,13 @@ internal sealed class UiTests : Launcher.IDesktop
 
     public string Open(string selection, string basis, string path, bool readOnly)
     {
+        if (mode == "group")
+        {
+            opens++;
+            Check(selection == choiceFile && basis == choiceFile && File.ReadAllText(path) == "picked");
+            Check((groupChoice == Series.Choice.Split) == !readOnly && readOnly == (path == choiceFile));
+            return path;
+        }
         if (readOnly && viewing != null)
         {
             Check(selection == path && basis == path);
@@ -126,6 +150,58 @@ internal sealed class UiTests : Launcher.IDesktop
     public void Warn(string text) { throw new Exception("Unexpected warning: " + text); }
 
     public void SavedAs() { saveAsNotices++; }
+
+    public Series.Choice Group(string path, Series group)
+    {
+        Check(mode == "group" && path == choiceFile && group.ambiguous && ++prompts == 1);
+        Check(group.members.SequenceEqual(new[] { Path.GetFileName(choiceFile), Path.GetFileName(otherFile) }));
+        return groupChoice;
+    }
+
+    void CheckGroups()
+    {
+        string bin = AppDomain.CurrentDomain.BaseDirectory;
+        mode = "group";
+        foreach (var answer in new[] { Series.Choice.Cancel, Series.Choice.Read, Series.Choice.Split, Series.Choice.Join })
+        {
+            prompts = opens = 0;
+            groupChoice = answer;
+            string prefix = Path.Combine(dir, "계획 & 검토 " + answer + "_261201_1200_");
+            choiceFile = prefix + "시나리오1.xlsx";
+            otherFile = prefix + "시나리오2.xlsx";
+            File.WriteAllText(choiceFile, "picked");
+            bool afterWait = answer == Series.Choice.Read;
+            if (!afterWait) File.WriteAllText(otherFile, "other");
+            var initial = Series.Read(bin, choiceFile);
+            Check(initial.mode == "auto" && initial.ambiguous != afterWait);
+            using (external = afterWait ? new FileStream(choiceFile, FileMode.Open, FileAccess.ReadWrite, FileShare.Read) : null)
+                Launcher.Edit(bin, choiceFile, client => this, answer != Series.Choice.Split);
+            Check(prompts == 1 && opens == (answer == Series.Choice.Cancel ? 0 : 1));
+            Check(File.ReadAllText(choiceFile) == "picked" && File.ReadAllText(otherFile) == "other");
+            var current = Series.Read(bin, choiceFile);
+            if (answer == Series.Choice.Read || answer == Series.Choice.Cancel)
+            {
+                Check(current.ambiguous && current.mode == "auto");
+                try { Activity.Read(bin, choiceFile); throw new Exception("accepted unresolved group"); }
+                catch (Series.Ambiguous) { }
+                foreach (bool edit in new[] { false, true })
+                    using (var dialog = Desktop.GroupPanel(choiceFile, current, edit))
+                    {
+                        Check(dialog.ActiveControl == dialog.CancelButton && dialog.AcceptButton == null);
+                        Check(dialog.Controls["detail"].Text.Contains(Path.GetFileName(otherFile)));
+                        Check(dialog.Controls.Cast<System.Windows.Forms.Control>().Any(c => c.Text == "선택한 파일 읽기 전용") == edit);
+                    }
+                continue;
+            }
+            bool split = answer == Series.Choice.Split;
+            Check(!current.ambiguous && current.mode == (split ? "split" : "join"));
+            Check(Activity.Read(bin, choiceFile).@base == Path.GetFileName(split ? choiceFile : otherFile));
+            try { initial.Apply(bin, choiceFile, Series.Choice.Join); throw new Exception("accepted stale choice"); }
+            catch (IOException e) { Check(e.Message == Series.Changed); }
+            current.Apply(bin, choiceFile, split ? Series.Choice.Join : Series.Choice.Split);
+            Check(Activity.Read(bin, choiceFile).@base == Path.GetFileName(split ? otherFile : choiceFile));
+        }
+    }
 
     void Exercise(string action)
     {
@@ -412,6 +488,7 @@ internal sealed class UiTests : Launcher.IDesktop
                     "current", "oldRead", "oldEdit", "oldCancel", "busyRead" })
                 test.Exercise(action);
             test.Explore(test.latest, () => test.Exercise("wait"));
+            test.CheckGroups();
             Console.WriteLine("Launcher, lock-free viewing, Korean UI, Excel mode, Save As and handoff checks passed.");
             return 0;
         }
