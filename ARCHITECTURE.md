@@ -1,7 +1,7 @@
 # Architecture
 
-**Status: 0.3.0 adds folder-local suffix decisions shared by Explorer
-and CLI callers.**
+**Status: 0.3.1 adds Explorer menu access keys. Explorer and the CLI
+share folder-local suffix decisions introduced in 0.3.0.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
