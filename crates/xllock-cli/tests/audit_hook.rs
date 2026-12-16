@@ -195,6 +195,30 @@ fn audit_lists_managed_series_and_what_was_saved_outside_xllock() {
 }
 
 #[test]
+fn split_audit_and_hook_use_the_last_publication_for_each_suffix() {
+    let w = Work::new();
+    let first = w.file("Plan_261201_0900_A.xlsx", "a");
+    let published_a = publish(&first);
+    let second = w.file("Plan_991201_1300_B.xlsx", "b");
+    let split =
+        Command::new(XLLOCK).args(["series", "split", "--by", "suffix", "--series"]).arg(&first).output().unwrap();
+    assert!(split.status.success(), "{split:?}");
+    let published_b = publish(&second);
+    w.hook(&[]).clean();
+
+    // A stray in A predates B's publication. The most recent ledger
+    // entry alone would miss it. C has never been published by xllock.
+    let stray = "Plan_991201_1200_A.xlsx";
+    w.file(stray, "a+manual");
+    w.file("Plan_991201_1400_C.xlsx", "c");
+    let groups = audited(&w);
+    assert!(groups.iter().any(|(_, _, last, files)| last == &published_a && files == &serde_json::json!([stray])));
+    assert!(groups.iter().any(|(_, _, last, files)| last == &published_b && files == &serde_json::json!([])));
+    w.hook(&[]).reports(&[stray]);
+    w.hook(&[]).clean();
+}
+
+#[test]
 fn audit_reads_ledgers_written_before_timings_and_refusals() {
     let w = Work::new();
     w.file("deal/Lead_261201_0900.xlsx", "v1");
@@ -451,4 +475,27 @@ fn the_hook_reports_unknown_arguments_without_failing() {
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8(out.stderr).unwrap().starts_with("xllock hook: "));
+}
+
+#[test]
+fn joining_independent_histories_uses_the_highest_published_stamp() {
+    let w = Work::new();
+    let first = w.file("Plan_991201_1300_A.xlsx", "a");
+    let second = w.file("Plan_261201_0900_B.xlsx", "b");
+    let decide = |args: &[&str]| {
+        let out = Command::new(XLLOCK).arg("series").args(args).arg("--series").arg(&first).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    decide(&["split", "--by", "suffix"]);
+    let newest = publish(&first);
+    publish(&second);
+    w.hook(&[]).clean();
+    decide(&["join"]);
+    w.hook(&[]).clean();
+    w.file("Plan_991201_1100_B.xlsx", "older");
+    w.hook(&[]).clean();
+    assert_eq!(audited(&w)[0].2, newest);
+    let stray = "Plan_991201_1400_B.xlsx";
+    w.file(stray, "external");
+    w.hook(&[]).reports(&[stray]);
 }

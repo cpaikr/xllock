@@ -822,6 +822,22 @@ See [activity and waiting](ARCHITECTURE.md#visible-activity-and-waiting).
 - Next release step: certify and publish only on an explicit release
   request under the [runbook](docs/release.md).
 
+### Suffix grouping (0.3.0, source candidate)
+
+On 2026-12-16 separate exports sharing one timestamp exposed a false
+latest selection. Require an explicit split or join for mixed suffixes.
+Explorer and CLI use one folder-local decision. Keep published names and
+existing history intact. See [grouping](ARCHITECTURE.md#suffix-grouping).
+Old standalone clients cannot honor a saved decision. Upgrade all writers
+together. No release or installation is implied by merging this change.
+
+Windows process tests use placeholder files. They cover unresolved calls,
+a stale decision, publication conflicts, split locks and history, and
+rejoining histories with different stamp order. Offline Explorer tests
+cover edit, read, cancel and waiting. Real Excel and synced folders remain
+unverified. Next release step is certification and publication on request
+under the [runbook](docs/release.md).
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file

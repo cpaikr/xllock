@@ -1,7 +1,7 @@
 # Architecture
 
-**Status: 0.2.6 adds Explorer activity, temporary edit indicators,
-wait notifications and two additive CLI commands.**
+**Status: 0.3.0 adds folder-local suffix decisions shared by Explorer
+and CLI callers.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
@@ -21,6 +21,8 @@ explorer/ ────────── manual / pipes ───► process con
   - [series.rs](crates/xllock/src/series.rs): which files form a series,
     oldest to newest, the next name, and where the series' files under
     `.xllock/` are;
+  - [rules.rs](crates/xllock/src/series/rules.rs) resolves suffixes and
+    coordinates grouping decisions with editors and waiters.
   - [stamp.rs](crates/xllock/src/stamp.rs): the `YYMMDD_HHMM` stamp, its
     order, and the next stamp;
   - [probe.rs](crates/xllock/src/probe.rs): the open-elsewhere probe and the
@@ -58,22 +60,22 @@ output from the staging folder into the series folder. The child command
 edits the workbook however it likes (a hidden Excel instance, openpyxl,
 anything).
 
-`run`, `manual`, `status`, `activity`, `wait`, `audit` and `hook` never make
-a network request or check for releases. Only `xllock upgrade` contacts GitHub,
+`run`, `manual`, `series`, `status`, `activity`, `wait`, `audit` and `hook`
+never check for releases. Only `xllock upgrade` contacts GitHub,
 and it changes only xllock's own installation folder, never a workbook or
 `.xllock/`. `audit` writes nothing; `hook` writes one small cache file per
 root folder under the system temp folder and nothing else.
 
 ## Concepts
 
-- **Series.** Every file in one folder that shares a name, ignoring case,
-  once the last `_YYMMDD_HHMM` stamp before the extension (or before a `_`
-  suffix) is removed, such as `Lead_261210_1600.xlsx` and
-  `Lead_261210_2042.xlsx`. Members are `.xlsx`, `.xlsm`, and `.xlsb`; each
-  extension is its own series. The rule restates `xldif`'s `series` module
-  and shares its test cases; `.xlsb` is the one difference. Owner files
-  (`~$…`) are never members. A series is named on the command line by the
-  path of any one of its versions, existing or not.
+- **Family.** Files in a folder with the same prefix before the last
+  `_YYMMDD_HHMM` and the same extension, ignoring case. The stamp must
+  end the stem or precede an underscore suffix. The parser shares cases
+  with `xldif` and also accepts `.xlsb` alongside `.xlsx` and `.xlsm`.
+  Owner files (`~$…`) are never members.
+- **Series.** A family or one suffix within it, as determined by
+  [suffix grouping](#suffix-grouping). A path can name a version that
+  no longer exists. A decision requires an existing file.
 - **Newest.** The member with the highest stamp; the full file name breaks a
   tie.
 - **Base.** The newest member, or the one `--base` names. The child reads it
@@ -91,6 +93,33 @@ root folder under the system temp folder and nothing else.
   volume as the series, so publishing is a move, and it is not a series
   member, so a half-written file is never anyone's base.
 - **Holder.** The admitted writer, either `run` or `manual`. One at a time.
+
+## Suffix grouping
+
+`series show --series <path>` lists all candidate filenames and returns
+`mode`, `ambiguous` and `revision` without opening workbooks. The revision
+hash covers the rule and ordered names. The default `auto` requires every
+suffix to match the selected suffix. Comparison uses lowercase text from
+the end of the stamp through the end of the stem, including the initial
+underscore. No suffix is the empty string.
+
+`series split --by suffix` gives each suffix independent admission,
+waiting, staging discovery and history. `series join` approves just the
+current set of suffixes as one series. Both accept `--series <path>` and
+`--expect-revision <revision>`. An unfamiliar suffix in a joined family
+requires another decision. A split automatically covers future suffixes.
+Neither operation rewrites a workbook or its publication history.
+
+`status`, `activity`, `wait`, `manual` and `run` refuse unresolved
+families with `series_ambiguous`, even with `--base` or when the
+selection sorts last. Check again after waiting and before publication.
+A conflict at publication keeps the staged copy. Explorer starts
+`manual --require-series-rules` so an old CLI rejects the request.
+On ambiguity the broker exits before the launcher offers split, join,
+read-only selection or cancel. After saving a decision against the
+displayed revision, a fresh broker resolves the selection. An older
+selection requires confirmation even after regrouping via the edit menu.
+The activity window also provides grouping settings.
 
 ## Explorer and `xllock manual`
 
@@ -136,7 +165,7 @@ changes on build, CLI install, upgrade, `--check` or normal launch.
 Applying the edit option repairs an older edit-only installation. For
 scripted updates, the installed launcher accepts `--upgrade-menu` to add
 activity to its own complete edit registration, leaving an absent menu
-alone. Both setup and `--check` require manual and activity CLI support.
+alone. Setup and `--check` require manual, activity and series split support.
 [Activity](explorer/Activity.cs) refreshes the selected series without
 opening Excel. [WaitNotices](explorer/WaitNotices.cs) checks for changes
 under `.xllock/waiters` during writable sessions, then queries the CLI
@@ -356,14 +385,24 @@ the operating system drops the lock with the process.
 
 ## Files under `.xllock/`
 
-All live in `.xllock/` inside the series folder, keyed by the lowercase
-series name and extension (`lead.xlsx` for `Lead_261210_1600.xlsx`), so
-every spelling of a series takes the same lock, as membership ignores case.
+The family key combines the lowercase prefix and extension (`lead.xlsx`
+for `Lead_261210_1600.xlsx`). Split series use `split-` and the SHA-256
+of the family key, a zero byte and the normalized suffix for locks,
+holders and waiters. Status, activity and run identify a split series
+by including `series.suffix`.
 A series whose name is a Windows reserved device name (`CON`, `PRN`, `AUX`,
 `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, in any case, and `COM` or `LPT` followed
 by a superscript 1, 2, or 3) is refused as an invalid
 invocation by `run` and `status`.
 
+- **Decision ledger.** `<family>.series.json` records the current grouping
+  via a temporary file and rename. Missing means auto. Malformed or
+  redirected rules fail closed. Editors and waiters hold a shared
+  `<family>.gate` throughout admission and publication. A decision needs
+  exclusive access to the gate and both original locks. Split writers
+  also share the original writer lock to exclude overlapping legacy
+  writers. Older standalone clients can still pick a wrong base when
+  idle. Upgrade all writers together.
 - **Lock.** An exclusive operating-system file lock on
   `.xllock/<series>.lock` (std `File::try_lock`, no `unsafe`). The operating
   system releases it when the holder dies. The file has no content.
@@ -380,9 +419,10 @@ invocation by `run` and `status`.
 - **Staging.** `.xllock/staging/<run id>/`, one folder per run. xllock never
   deletes a staged workbook; `status` lists the ones failed runs left
   behind.
-- **Ledger.** `.xllock/<series>.jsonl`. A folder with a ledger is what makes
-  its series *managed* for `audit` and `hook`. Two kinds of line, told
-  apart by `outcome`:
+- **Ledger.** `.xllock/<family>.jsonl` retains the original append order.
+  Status filters run entries by the output name under the active rule.
+  A ledger makes its series *managed* for `audit` and `hook`.
+  Two kinds of line, told apart by `outcome`:
   - one per run that got past the checks of steps 1-5, including a command
     that could not be started (`child_failed`, null exit code):
     `finishedAt`, `runId`, `holder` (label), `message`, `pid`, `base` and
@@ -492,16 +532,16 @@ during the scan is skipped. It holds the lock only for the instant it takes to
 test it, so a `run` polling at that instant retries 100 ms later, and a
 `run --wait 0` at that instant fails with `locked`. A newest
 member held open without read sharing cannot be hashed, so the ambiguity and
-ledger checks are skipped for it. It fails only with `no_series`,
-`invalid_invocation` (a reserved name), or `io_error`.
+ledger checks are skipped for it. It can fail with `no_series`,
+`invalid_invocation`, `series_ambiguous`, `series_changed` or `io_error`.
 
 ## `xllock audit`
 
 `xllock audit [--root <dir>]` (default: the current folder) lists every
 managed series under the root and, for each, the members saved outside
 xllock. A series is managed when its folder has a ledger,
-`.xllock/<series>.jsonl`. A member is *unrecorded* when it sorts after the
-ledger's last published output (by stamp, then file name, as the series is
+`.xllock/<family>.jsonl`. A member is *unrecorded* when it sorts after the
+group's highest published output (by stamp, then file name, as the series is
 ordered) and the ledger did not publish it. A ledger that published
 nothing, holding only failed runs or refusals, has no unrecorded members:
 the versions before xllock's first output were all made without it. Names
@@ -518,8 +558,8 @@ profile, it holds most of the folders. A root that is not an existing
 folder is an invalid invocation (`details.root`).
 
 The `result` is `root` and `series`, each with `folder`, `name`,
-`extension`, `lastPublished` (null when the ledger published nothing), and
-`unrecorded` (file names, oldest first), in the order the walk found the
+`extension`, optional `suffix`, `lastPublished` (null before publication),
+and `unrecorded` (file names, oldest first), in the order the walk found the
 folders.
 
 ## `xllock hook`
@@ -563,8 +603,10 @@ calls are safe; a lost update can at worst report a file once more.
 **Each call.** With a cache younger than the TTL (10 minutes, or
 `XLLOCK_HOOK_TTL_SECONDS`), a call lists only the cached folders: each
 `.xllock/` for ledgers, the folder's members, and each ledger read
-backwards from its end to the last published line (published outputs only
-get later, so the lines before it cannot decide). With no usable cache, or
+backwards to the last publication for a single automatic series. Split,
+joined and mixed families require full history because independent
+publication times can be out of stamp order. Unconfirmed suffixes are
+kept separate for reporting. With no usable cache, or
 one past the TTL, it walks the root first, as `audit` does but stopping
 after 2 seconds, and saves the cache before reading any folder, so a call
 that reaches the deadline after a long walk does not walk again next time;
@@ -697,6 +739,8 @@ stderr with exit status 2 when it reports.
   | `locked` | Another holder kept the lock past `--wait` | `waitedMs`, `holder` (record or null) | Retry later; report who holds it |
   | `base_moved` | The base name or expected hash changed | `expected`, `base`, `publications`, optional `bytesChanged` | Check intervening intent, reread, replan, retry |
   | `open_elsewhere` | A member is open for editing in another program | `open` (`file`, `owner`) | Finish other work, then ask the person once to save and close it |
+  | `series_ambiguous` | Unconfirmed suffixes | `members` | Review `series show` and confirm split or join |
+  | `series_changed` | Decision or candidate names changed | Empty | Inspect a fresh list and replan |
   | `ambiguous_latest` | Newest member duplicates an older one | `newest`, `duplicates` | Ask which is current; retry with `--base` |
   | `no_series` | Path names no stamped workbook series | `path`, `reason` (`not_stamped`, `no_members`, `no_later_stamp`) | Fix the path |
   | `child_failed` | The child exited non-zero or did not start | `exitCode` (null if not started), `staged`, `baseChanged` | Read the child's output; nothing was published |

@@ -74,6 +74,67 @@ internal sealed class Desktop : Launcher.IDesktop
         }
     }
 
+    public Series.Choice Group(string selected, Series group)
+    {
+        return ChooseGroup(selected, group, true);
+    }
+
+    internal static Series.Choice ChooseGroup(string selected, Series group, bool editing)
+    {
+        using (var dialog = GroupPanel(selected, group, editing))
+        {
+            switch (dialog.ShowDialog())
+            {
+                case DialogResult.Yes: return Series.Choice.Split;
+                case DialogResult.No: return Series.Choice.Join;
+                case DialogResult.Retry: return Series.Choice.Read;
+                default: return Series.Choice.Cancel;
+            }
+        }
+    }
+
+    internal static Form GroupPanel(string selected, Series group, bool editing)
+    {
+        string state = group.ambiguous ? "확인 필요" :
+            group.mode == "split" ? "별개 파일" : group.mode == "join" ? "같은 파일의 버전" : "자동";
+        var dialog = Panel("이 파일들의 버전을 어떻게 관리할까요?",
+            "선택한 파일    " + Path.GetFileName(selected) + "\n\n" + String.Join("\n", group.members));
+        dialog.Text = "xllock 버전 그룹 설정";
+        dialog.ClientSize = new Size(660, 392);
+        dialog.Controls["title"].Width = 616;
+        dialog.Controls["detail"].Bounds = new Rectangle(22, 54, 616, 119);
+        dialog.Controls.Add(new Label {
+            Bounds = new Rectangle(22, 184, 616, 28), ForeColor = Color.FromArgb(69, 82, 77),
+            Text = "현재 설정    " + state + "     |     이 폴더에서 탐색기와 AI에 함께 적용됩니다."
+        });
+        var split = ActionButton(dialog, "별개 파일로 관리", 22, 220);
+        split.Top = 221;
+        split.DialogResult = DialogResult.Yes;
+        dialog.Controls.Add(new Label {
+            Bounds = new Rectangle(258, 218, 380, 44),
+            Text = "파일명에서 날짜와 시간 뒤의 문구가 다르면\n각각 최신본을 관리합니다."
+        });
+        var join = ActionButton(dialog, "같은 파일의 버전으로 관리", 22, 220);
+        join.Top = 273;
+        join.DialogResult = DialogResult.No;
+        dialog.Controls.Add(new Label {
+            Bounds = new Rectangle(258, 270, 380, 46),
+            Text = "목록의 파일들을 한 그룹으로 묶습니다.\n시각이 같으면 파일명 순서로 최신본을 정합니다."
+        });
+        if (editing)
+        {
+            var read = ActionButton(dialog, "선택한 파일 읽기 전용", 22, 220);
+            read.Top = 336;
+            read.DialogResult = DialogResult.Retry;
+        }
+        var cancel = ActionButton(dialog, "취소", 538, 100);
+        cancel.Top = 336;
+        cancel.DialogResult = DialogResult.Cancel;
+        dialog.CancelButton = cancel;
+        dialog.ActiveControl = cancel;
+        return dialog;
+    }
+
     public void Ordinary(string path)
     {
         // Launch Excel itself. Asking the shell to open the document would

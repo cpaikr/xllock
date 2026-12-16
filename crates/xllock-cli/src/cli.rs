@@ -8,6 +8,8 @@ const ROOT_AFTER: &str = "\
 A series is every file in one folder whose names differ only by a
 _YYMMDD_HHMM stamp before the extension (.xlsx, .xlsm, .xlsb), such as
 Lead_261210_1600.xlsx and Lead_261210_2042.xlsx. Name it by any version.
+When suffixes after the stamp differ, use xllock series show before editing.
+Confirm the grouping with the user before series split or series join.
 
 Typical flow:
   1. xllock status --series Lead_261210_1600.xlsx
@@ -25,7 +27,7 @@ Output:
   warnings, error, metadata}. Exit status 0 = ok, 1 = failure, 2 = invalid
   invocation.
   error.code is stable: locked, base_moved, open_elsewhere, ambiguous_latest,
-  no_series, child_failed, base_modified, publish_failed, invalid_invocation,
+  series_ambiguous, series_changed, no_series, child_failed, base_modified, publish_failed, invalid_invocation,
   io_error, internal_error, and for upgrade the codes in xllock upgrade --help.
   --pretty indents JSON. Help and --version are plain text.
 
@@ -118,7 +120,10 @@ pub enum Command {
     /// Reserve a manual edit for the Explorer launcher over private pipes.
     /// Waits for launcher input. Does not start Excel. Use the Explorer
     /// menu for interactive editing.
-    Manual(StatusArgs),
+    Manual(ManualArgs),
+    /// Inspect or confirm how suffixes after the timestamp define versions.
+    #[command(subcommand)]
+    Series(SeriesCommand),
     /// Report the series: versions, holder, open files, leftovers, ledger.
     Status(StatusArgs),
     /// Show the current holder, waiters and newest name without opening workbooks.
@@ -145,6 +150,7 @@ impl Command {
         match self {
             Self::Run(_) => "run",
             Self::Manual(_) => "manual",
+            Self::Series(_) => "series",
             Self::Status(_) => "status",
             Self::Wait(_) => "wait",
             Self::Activity(_) => "activity",
@@ -153,6 +159,40 @@ impl Command {
             Self::Upgrade(_) => "upgrade",
         }
     }
+}
+
+#[derive(Debug, Args)]
+pub struct ManualArgs {
+    #[arg(long, value_name = "PATH")]
+    pub series: PathBuf,
+    /// Launcher handshake. Earlier CLIs reject this flag before admission.
+    #[arg(long, hide = true)]
+    pub require_series_rules: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SeriesCommand {
+    /// List all candidate filenames and the saved rule without opening workbooks.
+    Show(StatusArgs),
+    /// Treat each suffix, including no suffix, as an independent series.
+    Split {
+        #[arg(long, value_parser = ["suffix"])]
+        by: String,
+        #[command(flatten)]
+        args: DecisionArgs,
+    },
+    /// Treat the currently visible suffixes as versions of the same file.
+    Join(DecisionArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DecisionArgs {
+    /// An existing version. Applies to this folder, name and extension.
+    #[arg(long, value_name = "PATH")]
+    pub series: PathBuf,
+    /// Refuse if the rule or file list changed since series show.
+    #[arg(long, value_name = "HEX")]
+    pub expect_revision: Option<xllock::Digest>,
 }
 
 #[derive(Debug, Args)]

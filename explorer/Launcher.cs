@@ -67,6 +67,7 @@ internal sealed class Launcher : IDisposable
         // null means cancel, "read" means release the reservation now.
         string Choose(Turn busy, string exactRead, Func<Task<string>> wait);
         string Older(string selected, string latest);
+        Series.Choice Group(string selected, Series group);
         void Ordinary(string path);
         string Open(string selected, string basis, string path, bool readOnly);
         void SavedAs();
@@ -83,7 +84,7 @@ internal sealed class Launcher : IDisposable
         if (dir == null) dir = AppDomain.CurrentDomain.BaseDirectory;
         cliDirectory = dir;
         broker = Process.Start(new ProcessStartInfo(Path.Combine(dir, "xllock.exe"),
-            "manual --series \"" + path + "\"") {
+            "manual --require-series-rules --series \"" + path + "\"") {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
@@ -108,6 +109,7 @@ internal sealed class Launcher : IDisposable
         {
             switch (reply.error.code)
             {
+                case "series_ambiguous": throw new Series.Ambiguous();
                 case "locked": throw new IOException("이 파일에 이미 편집 요청이 있습니다. 기존 대기 창이나 Excel 창을 확인하세요.");
                 case "ambiguous_latest": throw new IOException("최신본과 내용이 같은 이전 버전이 있습니다. 어느 파일이 기준인지 먼저 확인하세요.");
                 case "no_series":
@@ -131,12 +133,13 @@ internal sealed class Launcher : IDisposable
         return reply.result;
     }
 
-    internal void Run(string selected, IDesktop ui, bool open = false)
+    internal void Run(string selected, IDesktop ui, bool open = false, bool regrouped = false)
     {
         string line = broker.StandardError.ReadLine();
         if (line == null) { Complete(ui, open ? selected : null); return; }
         Turn turn = json.Deserialize<Turn>(line);
-        if (turn.@event == "busy")
+        bool busy = turn.@event == "busy";
+        if (busy)
         {
             line = ui.Choose(turn, open ? selected : null, delegate {
                 broker.StandardInput.WriteLine("wait");
@@ -155,8 +158,8 @@ internal sealed class Launcher : IDisposable
             if (line.Length == 0) { Complete(ui); return; }
             turn = json.Deserialize<Turn>(line);
         }
-        else if (open && turn.@event == "edit" &&
-                 !String.Equals(selected, turn.@base, StringComparison.OrdinalIgnoreCase))
+        if ((regrouped || (open && !busy)) && turn.@event == "edit" &&
+            !String.Equals(selected, turn.@base, StringComparison.OrdinalIgnoreCase))
         {
             string choice = ui.Older(selected, turn.@base);
             if (choice == "read") { ReadSelected(selected, ui); return; }
@@ -254,8 +257,32 @@ internal sealed class Launcher : IDisposable
             Activity.Show(directory, path);
             return;
         }
-        using (var client = new Launcher(path, directory))
-            client.Run(path, desktop(client), action == Route.Open);
+        Edit(directory, path, desktop, action == Route.Open);
+    }
+
+    internal static void Edit(string directory, string path, Func<Launcher, IDesktop> desktop, bool open)
+    {
+        bool regrouped = false;
+        while (true)
+        {
+            // A refused broker has released its locks. After a choice, start a
+            // new one and bind the desktop's reservation monitor to that process.
+            using (var client = new Launcher(path, directory))
+            {
+                var ui = desktop(client);
+                try { client.Run(path, ui, open, regrouped); return; }
+                catch (Series.Ambiguous)
+                {
+                    var group = Series.Read(directory, path);
+                    if (!group.ambiguous) throw new IOException(Series.Changed);
+                    var choice = ui.Group(path, group);
+                    if (choice == Series.Choice.Cancel) return;
+                    if (choice == Series.Choice.Read) { ui.Open(path, path, path, true); return; }
+                    group.Apply(directory, path, choice);
+                    regrouped = true;
+                }
+            }
+        }
     }
 
     [STAThread]

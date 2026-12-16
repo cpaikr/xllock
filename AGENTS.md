@@ -14,9 +14,11 @@
   `.xllock/`. An admitted `run` or `manual` may also create one temporary
   `[편집중 - …].txt` indicator beside the series and move the finished
   output there from `.xllock/staging/`. Never replace existing files.
+  Grouping decisions stay in `.xllock/` and apply to all callers.
   Indicators and waiters are informational. Only the locks govern admission.
-- `audit` and `hook` only list folders and read ledgers: they never open
-  or hash a workbook and never touch the network. `audit` writes nothing;
+- `audit` and `hook` only list folders and read publication and
+  grouping ledgers. They never open or hash a workbook and never touch
+  the network. `audit` writes nothing.
   `hook` writes one small cache file per root folder in the system temp
   folder (`%TEMP%\xllock\hook-<hash>.json`) and nothing else.
 - `upgrade` is the one command that uses the network, and the only other

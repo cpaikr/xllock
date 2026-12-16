@@ -4,9 +4,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 // Neither the window nor wait notifications start a manual editing turn.
@@ -27,40 +25,12 @@ internal static class Activity
         public Launcher.Holder[] waiters { get; set; }
     }
 
-    sealed class Error { public string code { get; set; } }
-    sealed class Reply
-    {
-        public bool ok { get; set; }
-        public Snapshot result { get; set; }
-        public Error error { get; set; }
-    }
-
     internal static Snapshot Read(string directory, string path)
     {
-        var start = new ProcessStartInfo(Path.Combine(directory, "xllock.exe"),
-            "activity --series \"" + path + "\"") {
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = directory,
-            RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8
-        };
-        using (var process = Process.Start(start))
-        {
-            var output = process.StandardOutput.ReadToEndAsync();
-            process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(10000))
-            {
-                // This process is our own read-only query. Never touch the
-                // manual broker, the editing application or another query.
-                try { process.Kill(); }
-                catch (InvalidOperationException) { /* Exited during timeout. */ }
-                throw new IOException("작업 현황을 확인하는 데 시간이 오래 걸립니다.");
-            }
-            var reply = new JavaScriptSerializer().Deserialize<Reply>(output.GetAwaiter().GetResult());
-            if (reply != null && reply.ok && reply.result != null && reply.result.@lock != null &&
-                reply.result.waiters != null) return reply.result;
-            if (reply != null && reply.error != null && reply.error.code == "no_series")
-                throw new ArgumentException("날짜와 시간이 붙은 버전을 선택하세요. 예: Lead_261210_1600.xlsx");
-            throw new IOException("작업 현황을 확인할 수 없습니다. xllock 설치와 폴더 권한을 확인하세요.");
-        }
+        var result = SeriesCommand.Run<Snapshot>(directory, path, "activity");
+        if (result.@lock == null || result.waiters == null)
+            throw new IOException("작업 현황을 확인할 수 없습니다. xllock을 업데이트하세요.");
+        return result;
     }
 
     internal static string Name(Launcher.Holder writer)
@@ -139,8 +109,11 @@ internal static class Activity
             var folder = new Button {
                 Bounds = new Rectangle(22, 360, 180, 36), Text = "작업 사본 폴더 열기", Enabled = false
             };
+            var settings = new Button {
+                Bounds = new Rectangle(214, 360, 156, 36), Text = "버전 그룹 설정", Enabled = false
+            };
             var close = new Button { Bounds = new Rectangle(582, 360, 96, 36), Text = "닫기", DialogResult = DialogResult.Cancel };
-            form.Controls.AddRange(new Control[] { heading, waiting, hint, folder, close });
+            form.Controls.AddRange(new Control[] { heading, waiting, hint, folder, settings, close });
             form.CancelButton = close;
             form.ActiveControl = close;
             Snapshot current = null;
@@ -156,6 +129,7 @@ internal static class Activity
             };
             EventHandler refresh = async delegate {
                 timer.Stop();
+                settings.Enabled = false;
                 try
                 {
                     current = await Task.Run(() => Read(directory, path));
@@ -177,17 +151,33 @@ internal static class Activity
                         if (first > 0) { waiting.SelectionStart = first; waiting.ScrollToCaret(); }
                     }
                     folder.Enabled = Staging(path, current) != null;
+                    settings.Enabled = true;
                 }
                 catch (Exception error)
                 {
                     if (form.IsDisposed) return;
-                    title.Text = "작업 현황을 확인할 수 없습니다";
+                    settings.Enabled = error is Series.Ambiguous;
+                    title.Text = settings.Enabled ? "버전 그룹을 확인하세요" : "작업 현황을 확인할 수 없습니다";
                     detail.Text = error.Message;
                     heading.Text = waiting.Text = "";
                     folder.Enabled = false;
                     if (error is ArgumentException) return;
                 }
                 timer.Start();
+            };
+            settings.Click += delegate {
+                timer.Stop();
+                try
+                {
+                    var group = Series.Read(directory, path);
+                    var choice = Desktop.ChooseGroup(path, group, false);
+                    if (choice != Series.Choice.Cancel) group.Apply(directory, path, choice);
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show(form, error.Message, "버전 그룹 설정", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                refresh(form, EventArgs.Empty);
             };
             form.Shown += refresh;
             timer.Tick += refresh;

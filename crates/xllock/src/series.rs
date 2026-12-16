@@ -1,12 +1,15 @@
 //! Which files form a version series, which is newest, and the next name.
 //!
-//! The stamp rule restates `xldif`'s `series` module (and shares its test
-//! cases), with one difference: `.xlsb` is a member extension beside `.xlsx`
-//! and `.xlsm`, because xllock never parses a workbook.
+//! Family discovery restates `xldif`'s stamp parser and also accepts
+//! `.xlsb`. The rules module resolves suffixes before selecting a base.
 
 use std::path::{Path, PathBuf};
 
+use crate::Error;
 use crate::stamp::Stamp;
+
+pub mod rules;
+use rules::Rule;
 
 /// One folder's workbook file names sorted into series.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -53,6 +56,12 @@ impl Version {
     /// that is not a stamped workbook.
     pub fn parse(file: &str) -> Option<Self> {
         parse(file).ok().flatten().map(|p| p.version)
+    }
+
+    /// Keep the separator so an empty trailing "_" is distinct from no suffix.
+    pub(crate) fn suffix(&self) -> String {
+        let stem = self.file.rsplit_once('.').expect("a workbook extension").0;
+        stem[self.stamp_at + STAMP_LEN..].to_lowercase()
     }
 
     /// Whether this version sorts after `other` in its series: a later
@@ -158,11 +167,15 @@ fn split_stamp(stem: &str) -> Option<(String, Stamp, usize)> {
 
 /// The series a path names: the folder, and the name and extension that
 /// the path's file name has under the stamp rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct SeriesRef {
     dir: PathBuf,
     name: String,
     extension: String,
+    suffix: String,
+    rule: Rule,
+    // Clones of a manual reservation retain the same admission guard.
+    pin: Option<std::sync::Arc<rules::Pin>>,
 }
 
 /// Why a path names no series.
@@ -191,7 +204,7 @@ fn reserved_device_name(name: &str) -> bool {
 impl SeriesRef {
     /// The series `path` (any version, existing or not) belongs to. The
     /// path is made absolute against the current directory.
-    pub fn from_path(path: &Path) -> Result<Self, NotASeries> {
+    pub(crate) fn from_path(path: &Path) -> Result<Self, NotASeries> {
         let path = std::path::absolute(path).map_err(|_| NotASeries::NotStamped)?;
         let file = path.file_name().and_then(|f| f.to_str()).ok_or(NotASeries::NotStamped)?;
         let parsed = parse(file).ok().flatten().ok_or(NotASeries::NotStamped)?;
@@ -199,7 +212,14 @@ impl SeriesRef {
         if reserved_device_name(&parsed.name) {
             return Err(NotASeries::ReservedName);
         }
-        Ok(Self { dir, name: parsed.name, extension: parsed.extension })
+        Ok(Self {
+            dir,
+            name: parsed.name,
+            extension: parsed.extension,
+            suffix: parsed.version.suffix(),
+            rule: Rule::Auto,
+            pin: None,
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -214,11 +234,23 @@ impl SeriesRef {
         &self.extension
     }
 
-    /// `lead.xlsx`: the series' name for its files under `.xllock/`,
-    /// lowercase because membership ignores case, so every spelling of the
-    /// series takes the same lock even in a case-sensitive folder.
-    pub fn key(&self) -> String {
+    fn family_key(&self) -> String {
         key(&self.name, &self.extension)
+    }
+
+    pub fn split_suffix(&self) -> Option<&str> {
+        (self.rule == Rule::Split).then_some(&self.suffix)
+    }
+
+    /// A split key contains no dot, so it cannot alias a prefix.extension key.
+    pub fn key(&self) -> String {
+        if let Some(suffix) = self.split_suffix() {
+            use sha2::{Digest as _, Sha256};
+            let identity = format!("{}\0{suffix}", self.family_key());
+            format!("split-{:x}", Sha256::digest(identity.as_bytes()))
+        } else {
+            self.family_key()
+        }
     }
 
     /// The `.xllock/` folder beside the members.
@@ -239,7 +271,7 @@ impl SeriesRef {
     }
 
     pub fn ledger_path(&self) -> PathBuf {
-        self.state_dir().join(format!("{}.jsonl", self.key()))
+        self.state_dir().join(format!("{}.jsonl", self.family_key()))
     }
 
     pub fn staging_dir(&self) -> PathBuf {
@@ -248,7 +280,8 @@ impl SeriesRef {
 
     /// Whether `file` is a member name of this series.
     pub fn admits(&self, file: &str) -> bool {
-        matches!(parse(file), Ok(Some(p)) if self.matches(&p.name, &p.extension))
+        matches!(parse(file), Ok(Some(p)) if self.matches(&p.name, &p.extension)
+            && self.rule.accepts(&self.suffix, &p.version.suffix()))
     }
 
     fn matches(&self, name: &str, extension: &str) -> bool {
@@ -257,8 +290,9 @@ impl SeriesRef {
 
     /// The members in the folder now, oldest first. A missing folder has
     /// none.
-    pub fn members(&self) -> std::io::Result<Vec<Version>> {
-        Ok(list(&self.dir)?
+    fn candidates(&self) -> Result<Vec<Version>, Error> {
+        Ok(list(&self.dir)
+            .map_err(Error::io("list", &self.dir))?
             .series
             .into_iter()
             .find(|s| self.matches(&s.name, &s.extension))
@@ -384,7 +418,7 @@ mod tests {
         assert!(s.admits("lead_261211_0900.xlsx"));
         assert!(!s.admits("Lead_261211_0900.xlsm") && !s.admits("~$Lead_261210_1600.xlsx"));
         for bad in [r"C:\work\Lead.xlsx", r"C:\work\Lead_261210_1600.csv", r"C:\work\~$Lead_261210_1600.xlsx"] {
-            assert_eq!(SeriesRef::from_path(Path::new(bad)), Err(NotASeries::NotStamped), "{bad}");
+            assert_eq!(SeriesRef::from_path(Path::new(bad)).unwrap_err(), NotASeries::NotStamped, "{bad}");
         }
     }
 
@@ -392,7 +426,7 @@ mod tests {
     fn reserved_device_names_are_refused() {
         for name in ["NUL", "nul", "CON", "Prn", "AUX", "COM1", "com0", "LPT9", "COM\u{b9}", "com\u{b2}", "LPT\u{b3}"] {
             let path = format!(r"C:\work\{name}_261210_1600.xlsx");
-            assert_eq!(SeriesRef::from_path(Path::new(&path)), Err(NotASeries::ReservedName), "{name}");
+            assert_eq!(SeriesRef::from_path(Path::new(&path)).unwrap_err(), NotASeries::ReservedName, "{name}");
         }
         for name in ["NULL", "CONSOLE", "COM10", "LPT", "COMA", "COM\u{2074}", "COM1\u{b9}", "Lead_NUL"] {
             let path = format!(r"C:\work\{name}_261210_1600.xlsx");

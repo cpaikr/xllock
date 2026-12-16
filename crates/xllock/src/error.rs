@@ -14,6 +14,8 @@ pub enum ErrorCode {
     BaseMoved,
     OpenElsewhere,
     AmbiguousLatest,
+    SeriesAmbiguous,
+    SeriesChanged,
     NoSeries,
     ChildFailed,
     BaseModified,
@@ -30,6 +32,8 @@ impl ErrorCode {
             Self::Locked => "locked",
             Self::BaseMoved => "base_moved",
             Self::OpenElsewhere => "open_elsewhere",
+            Self::SeriesAmbiguous => "series_ambiguous",
+            Self::SeriesChanged => "series_changed",
             Self::AmbiguousLatest => "ambiguous_latest",
             Self::NoSeries => "no_series",
             Self::ChildFailed => "child_failed",
@@ -85,6 +89,11 @@ pub enum Error {
     OpenElsewhere {
         open: Vec<OpenMember>,
     },
+    /// The caller must resolve suffix membership before choosing a base.
+    SeriesAmbiguous {
+        members: Vec<String>,
+    },
+    SeriesChanged,
     /// The newest member is byte-identical to older ones.
     AmbiguousLatest {
         newest: String,
@@ -182,6 +191,8 @@ impl Error {
             Self::Locked { .. } => ErrorCode::Locked,
             Self::BaseMoved { .. } => ErrorCode::BaseMoved,
             Self::OpenElsewhere { .. } => ErrorCode::OpenElsewhere,
+            Self::SeriesAmbiguous { .. } => ErrorCode::SeriesAmbiguous,
+            Self::SeriesChanged => ErrorCode::SeriesChanged,
             Self::AmbiguousLatest { .. } => ErrorCode::AmbiguousLatest,
             Self::NoSeries { .. } => ErrorCode::NoSeries,
             Self::ChildFailed { .. } => ErrorCode::ChildFailed,
@@ -224,6 +235,8 @@ impl Error {
                     .collect();
                 format!("open for editing in another program: {}", files.join(", "))
             }
+            Self::SeriesAmbiguous { .. } => "workbook suffixes differ and no rule covers them".into(),
+            Self::SeriesChanged => "the grouping rule or candidate files changed".into(),
             Self::AmbiguousLatest { newest, duplicates } => {
                 format!("the newest version {newest} is a byte-identical copy of {}", duplicates.join(", "))
             }
@@ -274,6 +287,10 @@ impl Error {
                 "read the current bytes, replan, then pass --expect-base and --expect-base-sha256"
             }
             Self::OpenElsewhere { .. } => "ask the person once to save and close the workbook, then retry",
+            Self::SeriesAmbiguous { .. } => {
+                "use series show, confirm separate files (series split --by suffix) or versions (series join) with the user, then repeat status"
+            }
+            Self::SeriesChanged => "repeat series show and check the current grouping before retrying",
             Self::AmbiguousLatest { .. } => "ask which version is current and retry with --base <file>",
             Self::NoSeries { .. } => "pass the path of an existing version, such as Lead_261210_1600.xlsx",
             Self::ChildFailed { .. } => "read the command's output on stderr; the lock is released",
