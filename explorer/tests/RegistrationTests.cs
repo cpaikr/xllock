@@ -75,12 +75,12 @@ internal static class RegistrationTests
         foreach (string ext in new[] { ".xlsx", ".xlsm", ".xlsb" })
         {
             var label = store.Read(Root + ext + Verb);
-            Assert(label.Count == 3 && label["MUIVerb"] == "xllock으로 편집" &&
+            Assert(label.Count == 3 && label["MUIVerb"] == "xllock으로 편집 (&X)" &&
                    label["MultiSelectModel"] == "Single" && label["NeverDefault"] == "");
             var action = store.Read(Root + ext + Command);
             Assert(action.Count == 1 && action[""] == "\"" + Launcher + "\" --edit \"%1\"");
             var activity = store.Read(Root + ext + Activity);
-            Assert(activity["MUIVerb"] == "xllock 작업 현황" && activity["MultiSelectModel"] == "Single" &&
+            Assert(activity["MUIVerb"] == "xllock 작업 현황 (&K)" && activity["MultiSelectModel"] == "Single" &&
                 activity["NeverDefault"] == "");
             Assert(store.Read(Root + ext + Activity + @"\command")[""] == "\"" + Launcher + "\" --activity \"%1\"");
         }
@@ -103,6 +103,12 @@ internal static class RegistrationTests
         Registration.Apply(store, Launcher, false, false);
         Assert(store.Keys.Count == 0);
         Assert(!Registration.UpgradeMenu(store, Launcher));
+        using (var refresh = new Settings(CheckState.Checked, CheckState.Unchecked, CheckState.Checked, true,
+            (menu, app, explore, notices) => { throw new Exception("Applied without consent"); },
+            refreshMenu: true, refreshExplore: true))
+        {
+            Assert(refresh.Controls.OfType<Button>().Single(c => c.Text == "적용").Enabled);
+        }
         using (var settings = new Settings(CheckState.Unchecked, CheckState.Unchecked, CheckState.Unchecked, true,
             (menu, app, explore, notices) => Registration.Apply(store, Launcher, menu, app, explore, notices)))
         {
@@ -154,15 +160,30 @@ internal static class RegistrationTests
         // Existing edit-only installs can add and remove viewing separately.
         const string view = @"\shell\xllock.explore";
         Registration.Apply(store, Launcher, null, null, true);
+        var oldEdit = store.Read(Root + ".xlsx" + Verb);
+        var oldActivity = store.Read(Root + ".xlsm" + Activity);
+        var oldView = store.Read(Root + ".xlsb" + view);
+        oldEdit["MUIVerb"] = "xllock으로 편집";
+        oldActivity["MUIVerb"] = "xllock 작업 현황";
+        oldView["MUIVerb"] = "custom";
+        Reject<InvalidOperationException>(() => Registration.UpgradeMenu(store, Launcher));
+        oldView["MUIVerb"] = "xllock으로 둘러보기";
+        store.FailAt = 3;
+        Reject<IOException>(() => Registration.UpgradeMenu(store, Launcher));
+        Assert(oldEdit["MUIVerb"] == "xllock으로 편집" && oldActivity["MUIVerb"] == "xllock 작업 현황");
+        Assert(Registration.UpgradeMenu(store, Launcher));
+        Assert(oldEdit["MUIVerb"] == "xllock으로 편집 (&X)" && oldActivity["MUIVerb"] == "xllock 작업 현황 (&K)");
         Assert(store.Keys.Count == 18);
         foreach (string ext in new[] { ".xlsx", ".xlsm", ".xlsb" })
         {
             var label = store.Read(Root + ext + view);
-            Assert(label["MUIVerb"] == "xllock으로 둘러보기" && label["NeverDefault"] == "" &&
+            Assert(label["MUIVerb"] == "xllock으로 둘러보기 (&L)" && label["NeverDefault"] == "" &&
                    label["MultiSelectModel"] == "Single");
             Assert(store.Read(Root + ext + view + @"\command")[""] == "\"" + Launcher + "\" --explore \"%1\"");
         }
         Registration.Apply(store, Launcher, false, null);
+        oldView["MUIVerb"] = "xllock으로 둘러보기";
+        Assert(Registration.UpgradeMenu(store, Launcher) && oldView["MUIVerb"] == "xllock으로 둘러보기 (&L)");
         Assert(store.Keys.Count == 6 && Registration.InstalledLauncher(store) == Launcher);
         for (int i = 1; i <= 6; i++)
         {

@@ -23,7 +23,8 @@ internal sealed class Settings : Form
     }
 
     internal Settings(CheckState menuState, CheckState appState, CheckState exploreState, bool noticesEnabled,
-        Action<bool?, bool?, bool?, bool?> apply, bool removalOnly = false)
+        Action<bool?, bool?, bool?, bool?> apply, bool removalOnly = false,
+        bool refreshMenu = false, bool refreshExplore = false)
     {
         Text = "xllock 설정";
         StartPosition = FormStartPosition.CenterScreen;
@@ -73,12 +74,13 @@ internal sealed class Settings : Form
                                appState != app.CheckState && !app.Checked;
                 return;
             }
-            save.Enabled = menu.CheckState != menuState || app.CheckState != appState ||
+            save.Enabled = refreshMenu || refreshExplore || menu.CheckState != menuState || app.CheckState != appState ||
                 explore.CheckState != exploreState || notices.Checked != noticesEnabled;
             status.Text = menuState == CheckState.Indeterminate && menu.Checked ? "적용을 누르면 빠진 편집 메뉴와 작업 현황을 추가합니다." :
                 app.CheckState == CheckState.Indeterminate ||
                 explore.CheckState == CheckState.Indeterminate
                 ? "일부만 등록된 항목은 체크 후 적용하면 복구됩니다."
+                : (refreshMenu && menu.Checked || refreshExplore && explore.Checked) ? "적용을 누르면 탐색기 메뉴에 바로 가기 키를 추가합니다."
                 : (app.Checked && appState != CheckState.Checked ? "먼저 적용한 뒤 Windows 기본 앱을 여세요."
                    : "현재 Windows 계정에만 적용됩니다.");
         };
@@ -91,10 +93,11 @@ internal sealed class Settings : Form
             try
             {
                 bool notify = notices.Checked || (!menu.Checked && !app.Checked);
-                apply(menu.CheckState == menuState ? (bool?)null : menu.Checked,
+                apply(!refreshMenu && menu.CheckState == menuState ? (bool?)null : menu.Checked,
                       app.CheckState == appState ? (bool?)null : app.Checked,
-                      explore.CheckState == exploreState ? (bool?)null : explore.Checked,
+                      !refreshExplore && explore.CheckState == exploreState ? (bool?)null : explore.Checked,
                       notify == noticesEnabled ? (bool?)null : notify);
+                refreshMenu = refreshExplore = false;
                 exploreState = explore.CheckState;
                 menuState = menu.CheckState;
                 appState = app.CheckState;

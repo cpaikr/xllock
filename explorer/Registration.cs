@@ -99,20 +99,41 @@ internal static class Registration
         internal readonly string Path;
         internal readonly Values Data;
         readonly string only;
+        readonly Entry legacy;
 
-        internal Entry(string path, Values data)
+        internal Entry(string path, Values data, string oldCaption = null)
         {
             Path = path;
             Data = data;
             only = path == Registered ? App : null;
+            if (oldCaption != null)
+            {
+                var old = new Values(data);
+                old["MUIVerb"] = oldCaption;
+                legacy = new Entry(path, old);
+            }
         }
 
-        internal bool Exists(IKeys keys)
+        internal Entry Match(IKeys keys)
         {
             var current = keys.Read(Path, only);
-            if (current == null) return false;
-            if (current.Count != Data.Count || current.Except(Data).Any()) throw Conflict(Path);
-            return true;
+            if (current == null) return null;
+            if (current.Count == Data.Count && !current.Except(Data).Any()) return this;
+            if (legacy != null && current.Count == legacy.Data.Count && !current.Except(legacy.Data).Any())
+                return legacy;
+            throw Conflict(Path);
+        }
+
+        internal bool Exists(IKeys keys) { return Match(keys) != null; }
+
+        internal void UpdateCaption(IKeys keys, Stack<Action> undo)
+        {
+            if (Match(keys) != legacy) throw Conflict(Path);
+            keys.Set(Path, "MUIVerb", Data["MUIVerb"]);
+            undo.Push(() => {
+                if (Match(keys) != this) throw Conflict(Path);
+                keys.Set(Path, "MUIVerb", legacy.Data["MUIVerb"]);
+            });
         }
 
         internal void Add(IKeys keys, Stack<Action> undo)
@@ -140,22 +161,22 @@ internal static class Registration
         return new Entry(path + @"\command", new Values { { "", "\"" + launcher + "\" " + option + " \"%1\"" } });
     }
 
-    static IEnumerable<Entry> Menu(string launcher, string action, string caption)
+    static IEnumerable<Entry> Menu(string launcher, string action, string caption, char shortcut)
     {
         foreach (var ext in Extensions)
         {
             string verb = @"Software\Classes\SystemFileAssociations\" + ext + @"\shell\xllock." + action;
             yield return new Entry(verb, new Values {
-                { "MUIVerb", caption },
+                { "MUIVerb", caption + " (&" + shortcut + ")" },
                 { "MultiSelectModel", "Single" }, { "NeverDefault", "" }
-            });
+            }, caption);
             yield return Command(verb, launcher, "--" + action);
         }
     }
 
-    static IEnumerable<Entry> Edit(string launcher) { return Menu(launcher, "edit", "xllock으로 편집"); }
-    static IEnumerable<Entry> Activity(string launcher) { return Menu(launcher, "activity", "xllock 작업 현황"); }
-    static IEnumerable<Entry> Explore(string launcher) { return Menu(launcher, "explore", "xllock으로 둘러보기"); }
+    static IEnumerable<Entry> Edit(string launcher) { return Menu(launcher, "edit", "xllock으로 편집", 'X'); }
+    static IEnumerable<Entry> Activity(string launcher) { return Menu(launcher, "activity", "xllock 작업 현황", 'K'); }
+    static IEnumerable<Entry> Explore(string launcher) { return Menu(launcher, "explore", "xllock으로 둘러보기", 'L'); }
 
     static IEnumerable<Entry> Candidate(string launcher)
     {
@@ -181,7 +202,19 @@ internal static class Registration
 
     static CheckState State(IKeys keys, IEnumerable<Entry> entries)
     {
-        var states = entries.Select(e => e.Exists(keys)).Distinct().ToArray();
+        bool unused;
+        return State(keys, entries, out unused);
+    }
+
+    static CheckState State(IKeys keys, IEnumerable<Entry> entries, out bool refresh)
+    {
+        bool legacy = false;
+        var states = entries.Select(e => {
+            var current = e.Match(keys);
+            if (current != null && current != e) legacy = true;
+            return current != null;
+        }).Distinct().ToArray();
+        refresh = legacy && states.Length == 1;
         if (states.Length > 1) return CheckState.Indeterminate;
         return states[0] ? CheckState.Checked : CheckState.Unchecked;
     }
@@ -198,9 +231,10 @@ internal static class Registration
             if (!enabled.HasValue) return;
             foreach (var entry in enabled.Value ? entries : entries.Reverse())
             {
-                if (entry.Exists(keys) == enabled.Value) continue;
-                if (enabled.Value) actions.Add(undo => entry.Add(keys, undo));
-                else actions.Add(undo => entry.Remove(keys, undo));
+                var current = entry.Match(keys);
+                if (!enabled.Value && current != null) actions.Add(undo => current.Remove(keys, undo));
+                else if (enabled.Value && current == null) actions.Add(undo => entry.Add(keys, undo));
+                else if (enabled.Value && current != entry) actions.Add(undo => entry.UpdateCaption(keys, undo));
             }
         };
         plan(Edit(launcher).Concat(Activity(launcher)), menu);
@@ -276,13 +310,15 @@ internal static class Registration
         }
     }
 
-    // Upgrade only a complete, existing edit menu for this installation.
+    // Refresh only menus already enabled for this installation.
     internal static bool UpgradeMenu(IKeys keys, string path)
     {
         var edit = State(keys, Edit(path));
-        if (edit == CheckState.Unchecked) return false;
-        if (edit != CheckState.Checked) throw Conflict(path);
-        Apply(keys, path, true, null);
+        var explore = State(keys, Explore(path));
+        if (edit == CheckState.Indeterminate || explore == CheckState.Indeterminate) throw Conflict(path);
+        if (edit == CheckState.Unchecked && explore == CheckState.Unchecked) return false;
+        Apply(keys, path, edit == CheckState.Checked ? true : (bool?)null, null,
+              explore == CheckState.Checked ? true : (bool?)null);
         return true;
     }
 
@@ -321,15 +357,18 @@ internal static class Registration
         {
             if (!created) throw new InvalidOperationException("다른 창에서 설정을 변경하고 있습니다.");
             var keys = new UserKeys();
-            using (var dialog = new Settings(State(keys, Edit(path).Concat(Activity(path))), State(keys, Candidate(path)),
-                State(keys, Explore(path)), !Mute.Exists(keys), (menu, candidate, explore, notices) => {
+            bool refreshMenu, refreshExplore;
+            var editState = State(keys, Edit(path).Concat(Activity(path)), out refreshMenu);
+            var exploreState = State(keys, Explore(path), out refreshExplore);
+            using (var dialog = new Settings(editState, State(keys, Candidate(path)),
+                exploreState, !Mute.Exists(keys), (menu, candidate, explore, notices) => {
                 if (removalOnly && (menu == true || candidate == true || explore == true))
                     throw new InvalidOperationException("기존 설정만 해제할 수 있습니다.");
                 if (menu == true || candidate == true)
                     CheckCli(Path.GetDirectoryName(path));
                 Apply(keys, path, menu, candidate, explore, notices);
                 SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); // SHCNE_ASSOCCHANGED
-            }, removalOnly))
+            }, removalOnly, !removalOnly && refreshMenu, !removalOnly && refreshExplore))
                 dialog.ShowDialog();
         }
     }

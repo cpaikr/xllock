@@ -822,7 +822,7 @@ See [activity and waiting](ARCHITECTURE.md#visible-activity-and-waiting).
 - Next release step: certify and publish only on an explicit release
   request under the [runbook](docs/release.md).
 
-### Suffix grouping (0.3.0, source candidate)
+### Suffix grouping (0.3.0, published)
 
 On 2026-12-16 separate exports sharing one timestamp exposed a false
 latest selection. Require an explicit split or join for mixed suffixes.
@@ -835,8 +835,21 @@ Windows process tests use placeholder files. They cover unresolved calls,
 a stale decision, publication conflicts, split locks and history, and
 rejoining histories with different stamp order. Offline Explorer tests
 cover edit, read, cancel and waiting. Real Excel and synced folders remain
-unverified. Next release step is certification and publication on request
-under the [runbook](docs/release.md).
+unverified. [v0.3.0](https://github.com/cpaikr/xllock/releases/tag/v0.3.0)
+shipped on 2026-12-16.
+
+### Explorer access keys (0.3.1)
+
+The classic menu now offers X for edit, L for browse and K for activity.
+Windows reported A for Copy as path and B for Bandizip. The offline builds
+and registration tests passed for the workspace and a local 0.2.6 backport
+based on 30cd410. Installed the backport without changing the CLI. See
+`.tmp/keys/final/xllock-explorer.exe` and `.tmp/keys/original-0.2.6.exe`.
+Shell enumeration showed each key once for all three placeholder formats.
+Real keyboard activation and cloud-specific menus remain unverified.
+Track certification and publication in the [release runs](https://github.com/cpaikr/xllock/actions/workflows/release.yml)
+for [PR #13](https://github.com/cpaikr/xllock/pull/13) under the
+[release runbook](docs/release.md).
 
 ## Open decisions
 
