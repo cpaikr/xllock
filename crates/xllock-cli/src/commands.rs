@@ -14,8 +14,9 @@ use xllock::run::{ChildEnd, Finished, Publication, Request};
 use xllock::series::SeriesRef;
 use xllock::status::{LockState, Status};
 
-use crate::cli::{Command, RunArgs};
+use crate::cli::{Command, RunArgs, SeriesCommand};
 use crate::envelope::{Failure, Warning};
+use xllock::series::rules::{self, Decision};
 
 pub struct Output {
     pub result: Value,
@@ -28,6 +29,15 @@ pub fn run(command: Command, started: Instant) -> Result<Output, Failure> {
     match command {
         Command::Run(args) => run_child(args, started),
         Command::Manual(args) => crate::manual::run(&args.series),
+        Command::Series(action) => {
+            let report = match action {
+                SeriesCommand::Show(args) => rules::show(&args.series),
+                SeriesCommand::Split { args, .. } => rules::decide(&args.series, Decision::Split, args.expect_revision),
+                SeriesCommand::Join(args) => rules::decide(&args.series, Decision::Join, args.expect_revision),
+            }
+            .map_err(|e| failure(&e))?;
+            Ok(Output { result: json!(report), warnings: vec![] })
+        }
         Command::Status(args) => xllock::status::status(&args.series).map(status_json).map_err(|e| failure(&e)),
         Command::Activity(args) => {
             xllock::activity::snapshot(&args.series).as_ref().map(activity_json).map_err(failure)
@@ -58,7 +68,11 @@ fn path(p: &Path) -> String {
 }
 
 fn series_json(s: &SeriesRef) -> Value {
-    json!({"folder": path(s.dir()), "name": s.name(), "extension": s.extension()})
+    let mut value = json!({"folder": path(s.dir()), "name": s.name(), "extension": s.extension()});
+    if let Some(suffix) = s.split_suffix() {
+        value["suffix"] = json!(suffix);
+    }
+    value
 }
 
 fn millis(d: Duration) -> u64 {
@@ -260,13 +274,17 @@ fn audit_json(a: Audit) -> Output {
         .series
         .into_iter()
         .map(|m| {
-            json!({
+            let mut row = json!({
                 "folder": path(&m.folder),
                 "name": m.name,
                 "extension": m.extension,
                 "lastPublished": m.last_published,
                 "unrecorded": m.unrecorded,
-            })
+            });
+            if let Some(suffix) = m.suffix {
+                row["suffix"] = json!(suffix);
+            }
+            row
         })
         .collect();
     let mut warnings = Vec::new();
@@ -305,6 +323,8 @@ pub(crate) fn failure(e: &Error) -> Failure {
         Error::OpenElsewhere { open } => {
             json!({"open": open.iter().map(|m| json!({"file": m.file, "owner": m.owner})).collect::<Vec<_>>()})
         }
+        Error::SeriesAmbiguous { members } => json!({"members": members}),
+        Error::SeriesChanged => json!({}),
         Error::AmbiguousLatest { newest, duplicates } => json!({"newest": newest, "duplicates": duplicates}),
         Error::NoSeries { path: p, reason } => {
             let reason = match reason {

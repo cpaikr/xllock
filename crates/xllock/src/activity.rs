@@ -19,7 +19,7 @@ use crate::status::{LockState, lock_state};
 const DELETE_ON_CLOSE: u32 = 0x0400_0000;
 const SHARE_READ: u32 = 1;
 const SHARE_WRITE: u32 = 2;
-const REPARSE_POINT: u32 = 0x400;
+pub(crate) const REPARSE_POINT: u32 = 0x400;
 
 pub(crate) fn create_temporary(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).custom_flags(DELETE_ON_CLOSE).share_mode(SHARE_READ).open(path)
@@ -42,7 +42,7 @@ struct Registration {
     waiter: Waiter,
 }
 
-fn plain_directory(path: &Path) -> io::Result<()> {
+pub(crate) fn plain_directory(path: &Path) -> io::Result<()> {
     let info = std::fs::symlink_metadata(path)?;
     if !info.is_dir() || info.file_attributes() & REPARSE_POINT != 0 {
         return Err(io::Error::other("expected a local directory without redirection"));
@@ -115,8 +115,7 @@ pub fn waiters(series: &SeriesRef) -> Vec<Waiter> {
 
 fn latest(series: &SeriesRef, path: &Path) -> Result<String, Error> {
     series
-        .members()
-        .map_err(Error::io("list", series.dir()))?
+        .members()?
         .pop()
         .map(|m| m.file)
         .ok_or_else(|| Error::NoSeries { path: path.to_owned(), reason: NoSeriesReason::NoMembers })
@@ -133,7 +132,7 @@ pub struct Snapshot {
 
 /// Lightweight enough for Explorer. Never probe or hash workbook files.
 pub fn snapshot(path: &Path) -> Result<Snapshot, Error> {
-    let series = SeriesRef::from_path(path).map_err(|reason| Error::not_a_series(path, reason))?;
+    let series = SeriesRef::resolve(path)?;
     let base = latest(&series, path)?;
     let manual = series.manual_path();
     let manual_requested = SeriesLock::is_held(&manual).map_err(Error::io("check", manual))?;
@@ -145,8 +144,7 @@ pub fn snapshot(path: &Path) -> Result<Snapshot, Error> {
 /// Observe the latest confirmed name at admission. No editing turn is
 /// reserved after this returns. A fresh read and run guards are required.
 pub fn wait(path: &Path, timeout: Duration, label: Option<&str>, message: &EditMessage) -> Result<String, Error> {
-    let series = SeriesRef::from_path(path).map_err(|reason| Error::not_a_series(path, reason))?;
-    latest(&series, path)?;
+    let series = SeriesRef::pinned(path)?;
     let started = Instant::now();
     let Some(_lock) =
         SeriesLock::writer(&series, timeout, label, message).map_err(Error::io("lock", series.lock_path()))?

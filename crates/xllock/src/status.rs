@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::digest::Digest;
 use crate::error::{Error, NoSeriesReason};
-use crate::ledger::{self, Entry};
+use crate::ledger::Entry;
 use crate::lock::{HolderRecord, SeriesLock};
 use crate::series::{SeriesRef, Version};
 use crate::{Notice, duplicates_of, open_members, unrecorded_newest};
@@ -49,8 +49,8 @@ pub enum LockState {
 }
 
 pub fn status(path: &Path) -> Result<Status, Error> {
-    let series = SeriesRef::from_path(path).map_err(|reason| Error::not_a_series(path, reason))?;
-    let members = series.members().map_err(Error::io("list", series.dir()))?;
+    let series = SeriesRef::resolve(path)?;
+    let members = series.members()?;
     let Some(newest) = members.last() else {
         return Err(Error::NoSeries { path: path.to_path_buf(), reason: NoSeriesReason::NoMembers });
     };
@@ -84,7 +84,7 @@ pub fn status(path: &Path) -> Result<Status, Error> {
         }
     }
     let ledger_path = series.ledger_path();
-    let lines = ledger::read(&ledger_path).map_err(Error::io("read", &ledger_path))?;
+    let lines = series.history().map_err(Error::io("read", &ledger_path))?;
     let mut notices: Vec<Notice> =
         newest_digest.and_then(|d| unrecorded_newest(&lines, &newest.file, d)).into_iter().collect();
     // A run holds the lock but its record could not be read, so which

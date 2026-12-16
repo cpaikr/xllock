@@ -154,8 +154,7 @@ fn record_refusal(series: &SeriesRef, request: &Request, waited: Duration, refus
 /// time once the lock is held names the output and the run. Each refusal is
 /// appended to the ledger; a `locked` one without the lock.
 pub fn begin(request: &Request) -> Result<Prepared, Error> {
-    let series =
-        SeriesRef::from_path(&request.series).map_err(|reason| Error::not_a_series(&request.series, reason))?;
+    let series = SeriesRef::pinned(&request.series)?;
     let chosen = request.base.as_deref().map(file_name);
     if let Some(chosen) = chosen
         && !(series.admits(chosen) && series.dir().join(chosen).is_file())
@@ -189,10 +188,7 @@ pub struct Manual {
 
 impl Manual {
     pub fn reserve(path: &Path) -> Result<Self, Error> {
-        let series = SeriesRef::from_path(path).map_err(|reason| Error::not_a_series(path, reason))?;
-        if series.members().map_err(Error::io("list", series.dir()))?.is_empty() {
-            return Err(Error::NoSeries { path: path.to_owned(), reason: NoSeriesReason::NoMembers });
-        }
+        let series = SeriesRef::pinned(path)?;
         let request = Request {
             series: path.to_owned(),
             expect_base: None,
@@ -232,7 +228,7 @@ fn prepare(
     let chosen = request.base.as_deref().map(file_name);
     let now = jiff::Zoned::now();
 
-    let members = series.members().map_err(Error::io("list", series.dir()))?;
+    let members = series.members()?;
     let Some(newest) = members.last() else {
         return Err(Error::NoSeries { path: request.series.clone(), reason: NoSeriesReason::NoMembers });
     };
@@ -320,7 +316,7 @@ fn prepare(
         });
     }
     let ledger_path = series.ledger_path();
-    let lines = ledger::read(&ledger_path).map_err(Error::io("read", &ledger_path))?;
+    let lines = series.history().map_err(Error::io("read", &ledger_path))?;
     let notices = unrecorded_newest(&lines, &newest.file, newest_digest).into_iter().collect();
 
     let run_dir = record.staged.parent().expect("the staged output is inside its run folder");
@@ -379,7 +375,7 @@ impl Prepared {
             }
             handles.push(handle);
         }
-        if self.series.members().map_err(PublishBlock::Io)? != self.members {
+        if self.series.members().map_err(|e| PublishBlock::Conflict(e.message()))? != self.members {
             return Err(PublishBlock::Conflict("series membership changed during the edit".into()));
         }
         Ok(handles)

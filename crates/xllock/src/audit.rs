@@ -7,12 +7,13 @@
 //! series whose ledger has published nothing has no unrecorded members: its
 //! versions so far were all made before xllock was used on it.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::error::Error;
 use crate::ledger::{self, Line, Outcome};
+use crate::series::rules::Rule;
 use crate::series::{self, Version};
 
 /// Folders the walk never enters, besides every dot-folder: build output
@@ -120,14 +121,15 @@ pub struct Managed {
     /// holds no member.
     pub name: String,
     pub extension: String,
-    /// The ledger's last published output, if it published any.
+    pub suffix: Option<String>,
+    /// The highest published output in this group, if any.
     pub last_published: Option<String>,
     /// Members after it that the ledger did not publish, oldest first.
     pub unrecorded: Vec<String>,
 }
 
 /// The members of `versions` (oldest first) saved outside xllock, and the
-/// last output the ledger published.
+/// highest output the ledger published.
 pub fn unrecorded(versions: &[Version], lines: &[Line]) -> (Option<String>, Vec<String>) {
     let published: Vec<&str> = lines
         .iter()
@@ -136,16 +138,22 @@ pub fn unrecorded(versions: &[Version], lines: &[Line]) -> (Option<String>, Vec<
         .map(|e| e.output.as_str())
         .collect();
     let Some(last) = published.last() else { return (None, Vec::new()) };
-    // An output name that is not a member name cannot be ordered against
-    // the members; nothing is called unrecorded rather than everything.
-    let Some(last_version) = Version::parse(last) else { return (Some((*last).to_owned()), Vec::new()) };
+    // After a join, independent writers may have published out of stamp
+    // order. Compare against the highest publication across both histories.
+    let Some(last_version) = published
+        .iter()
+        .filter_map(|p| Version::parse(p))
+        .max_by(|a, b| a.stamp.cmp(&b.stamp).then_with(|| a.file.cmp(&b.file)))
+    else {
+        return (Some((*last).to_owned()), Vec::new());
+    };
     let published: HashSet<String> = published.iter().map(|p| p.to_lowercase()).collect();
     let after = versions
         .iter()
         .filter(|v| v.is_after(&last_version) && !published.contains(&v.file.to_lowercase()))
         .map(|v| v.file.clone())
         .collect();
-    (Some((*last).to_owned()), after)
+    (Some(last_version.file), after)
 }
 
 /// The managed series in `folder`, by name. A folder whose `.xllock/` holds
@@ -173,7 +181,8 @@ pub fn managed_in(folder: &Path, reading: Reading) -> std::io::Result<Vec<Manage
     let grouping = series::list(folder)?;
     let mut out = Vec::new();
     for key in keys {
-        let lines = read_ledger(&state.join(format!("{key}.jsonl")), reading)?;
+        let rule = Rule::read(&state, &key)?;
+        let path = state.join(format!("{key}.jsonl"));
         let found = grouping.series.iter().find(|s| s.key() == key);
         let (name, extension) = match found {
             Some(s) => (s.name.clone(), s.extension.clone()),
@@ -182,8 +191,52 @@ pub fn managed_in(folder: &Path, reading: Reading) -> std::io::Result<Vec<Manage
                 |(name, extension)| (name.to_owned(), extension.to_owned()),
             ),
         };
-        let (last_published, unrecorded) = unrecorded(found.map_or(&[][..], |s| s.versions.as_slice()), &lines);
-        out.push(Managed { folder: folder.to_path_buf(), name, extension, last_published, unrecorded });
+        let versions = found.map_or(&[][..], |s| s.versions.as_slice());
+        let record = |suffix, versions: &[Version], lines: &[Line]| {
+            let (last_published, unrecorded) = unrecorded(versions, lines);
+            Managed {
+                folder: folder.to_owned(),
+                name: name.clone(),
+                extension: extension.clone(),
+                suffix,
+                last_published,
+                unrecorded,
+            }
+        };
+        // A single tail is sufficient only if every member shares one
+        // publication history. Never attribute an unconfirmed suffix to it.
+        let reading = if rule == Rule::Auto { reading } else { Reading::Whole };
+        let mut lines = read_ledger(&path, reading)?;
+        let last = lines
+            .iter()
+            .rev()
+            .filter_map(Line::run)
+            .find(|e| e.outcome == Outcome::Published)
+            .and_then(|e| Version::parse(&e.output));
+        let selected = last.as_ref().or(versions.first()).map(Version::suffix).unwrap_or_default();
+        if rule == Rule::Auto && versions.iter().all(|v| v.suffix() == selected) {
+            out.push(record(None, versions, &lines));
+            continue;
+        }
+        if reading == Reading::Tail {
+            lines = ledger::read(&path)?;
+        }
+        let partition = |suffix: String| match &rule {
+            Rule::Join { suffixes } if suffixes.contains(&suffix) => None,
+            _ => Some(suffix),
+        };
+        let mut groups = BTreeMap::<_, (Vec<Version>, Vec<Line>)>::new();
+        for version in versions {
+            groups.entry(partition(version.suffix())).or_default().0.push(version.clone());
+        }
+        for line in lines {
+            if let Some(output) = line.run().and_then(|e| Version::parse(&e.output)) {
+                groups.entry(partition(output.suffix())).or_default().1.push(line);
+            }
+        }
+        for (suffix, (members, history)) in groups {
+            out.push(record(suffix, &members, &history));
+        }
     }
     Ok(out)
 }
