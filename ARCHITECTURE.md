@@ -164,8 +164,10 @@ changes on build, CLI install, upgrade, `--check` or normal launch.
 
 Applying the edit option repairs an older edit-only installation. For
 scripted updates, the installed launcher accepts `--upgrade-menu` to add
-activity to its own complete edit registration, leaving an absent menu
-alone. Setup and `--check` require manual, activity and series split support.
+activity to its own complete edit registration and refresh the access keys
+of enabled menus, including browse-only installs. Both upgrade paths
+accept the exact original captions and update only their `MUIVerb` values.
+Setup and `--check` require manual, activity and series split support.
 [Activity](explorer/Activity.cs) refreshes the selected series without
 opening Excel. [WaitNotices](explorer/WaitNotices.cs) checks for changes
 under `.xllock/waiters` during writable sessions, then queries the CLI

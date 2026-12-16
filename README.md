@@ -128,6 +128,11 @@ On `series_changed` inspect the new list before retrying.
   The launcher rejects network paths, owner files and internal staging
   paths. Keep Excel as the default if you need to open network files.
 
+With the classic right-click menu open, press **X** to edit, **L** to
+browse or **K** to check activity. Only enabled commands appear. Other
+shell extensions can share a letter. After updating an older installation,
+click **적용** in settings to refresh existing menu labels.
+
 To change settings, run `xllock-explorer.exe` again. The default location
 is `%LOCALAPPDATA%\xllock\bin`. Setup reuses a registered installation,
 or an existing managed CLI in the default folder or

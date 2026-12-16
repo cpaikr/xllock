@@ -838,6 +838,16 @@ cover edit, read, cancel and waiting. Real Excel and synced folders remain
 unverified. Next release step is certification and publication on request
 under the [runbook](docs/release.md).
 
+### Explorer access keys (local)
+
+The classic menu now offers X for edit, L for browse and K for activity.
+Windows reported A for Copy as path and B for Bandizip. The offline builds
+and registration tests passed for the workspace and a local 0.2.6 backport
+based on 30cd410. Installed the backport without changing the CLI. See
+`.tmp/keys/final/xllock-explorer.exe` and `.tmp/keys/original-0.2.6.exe`.
+Shell enumeration showed each key once for all three placeholder formats.
+Real keyboard activation and cloud-specific menus remain unverified.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file
