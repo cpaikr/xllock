@@ -334,7 +334,9 @@ internal sealed class Desktop : Launcher.IDesktop
         };
         var layout = new FlowLayoutPanel {
             FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty,
+            // The form's padding only pads its right and bottom edges here.
+            Location = new Point(dialog.Padding.Left, dialog.Padding.Top)
         };
         layout.Controls.Add(new Label {
             Text = "새 버전으로 남길까요?", Name = "title", AutoSize = true, UseMnemonic = false,
