@@ -5,6 +5,7 @@ mod activity;
 mod checkpoint;
 mod indicator;
 mod series;
+mod unpublished;
 
 const NAME: &str = "리드 (Q3)_261201_0900.xlsb";
 

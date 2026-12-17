@@ -70,6 +70,13 @@ the resolved base. Never use `--base` to bypass an uncertain grouping.
    Do not follow intermediate versions: messages are intent, and unpublished
    changes may never land.
 
+   From 0.3.3, an `unpublished_edit` warning from `status`, `wait` or
+   `run` means the person's Excel edit ended without becoming a version, so
+   the latest version may lack their changes. Once its working copy is
+   closed, compare it with the base it names, tell the person, and include the edit or have them
+   decline it. Then pass `--resolves <run id>` to the `run` that settles
+   it. Never resolve an edit you have not looked at.
+
    A successful wait reserves no turn. Repeat status after waiting and
    recheck even an unchanged filename. Once free, read `result.base` and
    plan from its actual bytes. Keep its `result.baseSha256` with the plan.
@@ -128,7 +135,7 @@ Exit 0 is success, 1 a failure with `error.code`, 2 an invalid invocation.
 
 | `error.code` | Do |
 | --- | --- |
-| `locked` | Check `details.holder.message` and return to step 1. Wait before replanning |
+| `locked` | Check `details.holder.message`, then start the `xllock wait` command from step 1 in the background at once. Do not retry `run`, raise `--wait` or ask the person whether they are done |
 | `base_moved` | Review `details.publications`, reread the actual latest bytes and replan only what remains. Compare a prepared script again from the version it was last reconciled with. The filename can match when `details.bytesChanged` is true |
 | `open_elsewhere` | Finish other work, then ask the person once to save and close the files in `details.open`; never edit their open workbook |
 | `series_ambiguous` | Follow [Confirm the workbook group](#confirm-the-workbook-group) before planning |

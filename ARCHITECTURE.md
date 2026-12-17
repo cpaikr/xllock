@@ -260,7 +260,9 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    silently unless a warning requires attention. The holder is Explorer and
    `childMs` measures the interactive turn. The result has the run shape.
    Other successful results are `state: cancelled` or `state: read` with
-   `path`. A lost launcher pipe releases the locks without publishing.
+   `path`. A lost launcher pipe releases the locks without publishing and
+   records a working copy that differs from the base, cannot be read or is
+   still open as an [unpublished edit](#files-under-xllock).
    A killed broker cannot stop a surviving Excel, whose normal working
    file is isolated from the series. Compare any surviving edits manually.
 
@@ -496,13 +498,18 @@ invocation by `run` and `status`.
     that could not be started (`child_failed`, null exit code):
     `finishedAt`, `runId`, `holder` (label), `message`, `pid`, `base` and
     `baseSha256`, `output` (name), `outcome` (`published`, `no_output`,
-    `child_failed`, `base_modified`, `publish_failed`), `outputSha256` when
+    `child_failed`, `base_modified`, `publish_failed`, and from 0.3.3
+    `abandoned`, an Explorer edit whose launcher was lost or could not
+    confirm the close, with a null exit code), `outputSha256` when
     the staged output was hashed, `childExitCode`, and from 0.1.2
     `waitedMs` (lock wait), `childMs` (from starting the child to its
     exit), and `overheadMs` (xllock's own time from the start of `main` to
     writing the line, less the wait and the child; it includes the wait for
     descendants and leaves out the append itself, the check for newer
-    versions, and printing the result);
+    versions, and printing the result). From 0.3.3 two optional fields:
+    `unpublishedEdit`, the working copy's file name when an Explorer edit
+    ended with changes that were not published, and `resolves`, the run ids
+    of such edits a run accounted for;
   - one per refusal: `finishedAt`, `holder` (the refused caller's label),
     `message` (the refused caller's intent), `pid`, `outcome: "refused"`,
     `code` (`locked`, `base_moved`,
@@ -517,13 +524,26 @@ invocation by `run` and `status`.
   lines appended at once by several processes never interleave (observed
   on a local NTFS volume; *unverified* on a network share); a `locked`
   refusal is appended without the lock. Lines that do not parse are
-  skipped, and an append after a line that was cut short starts a new line
+  skipped, so xllock before 0.3.3 ignores `abandoned` lines, and an append after a line that was cut short starts a new line
   first. Readers treat a refusal as publishing nothing:
   `unrecorded_newest`, `audit`, and `hook` look only at run lines.
   When the ledger has run lines but none published the newest member with
   its current bytes, that member was saved outside xllock, usually by the
   person; `run` and `status` report it as an `unrecorded_newest` warning and
   carry on, since a person saving a new version is normal.
+
+  An edit is *unpublished* while a line names its `unpublishedEdit`, that
+  file still exists, and no `published` or `no_output` line `resolves` its
+  run id. Resolutions count across suffix groups. `run --resolves` refuses
+  with `open_elsewhere` while the copy is open, since it may yet be saved.
+  It hashes each copy it resolves before the child starts and again before
+  its line is written; a copy opened or saved in between stays unresolved
+  and the run warns about it, since the run never saw that save.
+  `status` lists these as `unpublishedEdits`; `status`, `wait` and
+  `run` warn with `unpublished_edit`. This informs and never blocks: only
+  the locks govern admission. The launcher's `cancel` (unchanged, or saved
+  elsewhere) leaves no line. A killed CLI cannot write one either; its
+  working copy is only listed in `staged`.
 
 The files sit beside the workbook, not under a per-user data directory,
 because agent harnesses sandbox or virtualize those directories differently
@@ -573,7 +593,7 @@ uses the same 100 ms retry and Explorer priority as `run`. It returns
 It runs no child, writes no ledger and releases the lock before responding.
 The default `--timeout` is 3600 seconds. Zero tries once. Timeout returns
 `locked`. Callers must still check status, reread, replan and guard the
-actual edit. No FIFO guarantee or host session wake-up is implied.
+actual edit. It warns of unpublished edits from the ledger. No FIFO guarantee or host session wake-up is implied.
 
 On contention both commands attempt one delete-on-close registration
 at `.xllock/waiters/<pid>-<timestamp>.json`. The registration lasts
@@ -805,7 +825,7 @@ stderr with exit status 2 when it reports.
 
   | Code | Meaning | `details` | What the caller does |
   | --- | --- | --- | --- |
-  | `locked` | Another holder kept the lock past `--wait` | `waitedMs`, `holder` (record or null) | Retry later; report who holds it |
+  | `locked` | Another holder kept the lock past `--wait` | `waitedMs`, `holder` (record or null) | Run the `xllock wait` command in `error.hint` in the background |
   | `base_moved` | The base name or expected hash changed | `expected`, `base`, `publications`, optional `bytesChanged` | Check intervening intent, reread, replan, retry |
   | `open_elsewhere` | A member is open for editing in another program | `open` (`file`, `owner`) | Finish other work, then ask the person once to save and close it |
   | `series_ambiguous` | Unconfirmed suffixes | `members` | Review `series show` and confirm split or join |
@@ -815,7 +835,7 @@ stderr with exit status 2 when it reports.
   | `child_failed` | The child exited non-zero or did not start | `exitCode` (null if not started), `staged`, `baseChanged` | Read the child's output; nothing was published |
   | `base_modified` | The base's bytes changed while the child ran | `base`, `sha256Before`, `sha256After`, `staged` | Nothing was published; tell the person, the base may need restoring |
   | `publish_failed` | The staged output was not moved into the series | `staged`, `output`, `stillRunning`, optional `conflict` | Keep staging, compare current work and replan |
-  | `invalid_invocation` | Arguments do not parse, `--base` names no member, `audit --root` names no folder, or the series name is a reserved device name (exit 2) | `base`, `root`, or `name` | Fix the invocation |
+  | `invalid_invocation` | Arguments do not parse, `--base` names no member, `--resolves` names no unresolved edit, `audit --root` names no folder, or the series name is a reserved device name (exit 2) | `base`, `resolves`, `root`, or `name` | Fix the invocation |
   | `io_error` | The file system refused something xllock needs | `path` | Report it |
   | `internal_error` | A bug in xllock | none | Report it |
   | `unmanaged_installation` | `upgrade`: no receipt beside the executable | `executable`, `receipt` | Reinstall with the release installer |
@@ -834,7 +854,7 @@ stderr with exit status 2 when it reports.
 - A successful `run` returns `series`, `runId`, `holder`, `message`, `base`
   (`file`, `path`, `sha256`), `output` (`file`, `path`, `published`,
   `sha256`), `child.exitCode`, and `waitedMs`. Warnings are
-  `unrecorded_newest`, `unchanged_output`, `newer_version_exists`,
+  `unrecorded_newest`, `unpublished_edit`, `unchanged_output`, `newer_version_exists`,
   and `ledger_not_written`. A
   failure always has `warnings: []`, as in `xldif`, so a warning found
   before a failing step is not reported.
