@@ -930,6 +930,19 @@ not done properly.
 Track certification and publication in the [release runs](https://github.com/cpaikr/xllock/actions/workflows/release.yml)
 under the [release runbook](docs/release.md).
 
+### Cancelled Save As blocked publication (unreleased)
+
+A real Explorer session on 2026-12-17 saved with Ctrl+S, closed, and was
+refused as an uncertain save; the staged copy stayed unpublished.
+Observed in desktop Excel with an invented workbook under
+`.tmp/close-debug/`: F12 then Cancel raises `AfterSave(Success=false)`,
+and the flag never cleared, so every later save and close was refused.
+Ctrl+S then Ctrl+W, the unsaved-changes prompt, and the title-bar X
+all published. The latest save now decides; the same keystrokes then
+published. That the failed session cancelled a Save As is inferred,
+not observed. Each Excel instance started for a session also stays
+running after its workbook closes, as an empty window or hidden.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file

@@ -480,6 +480,17 @@ internal sealed class UiTests : Launcher.IDesktop
             close.Closing = close.UncertainSave = true;
             try { close.Confirm(); throw new Exception("accepted uncertain save"); }
             catch (IOException) { }
+            // A cancelled Save As arrives as a failed save. A later save
+            // with a readable path settles it; a failed last save does not.
+            close.UncertainSave = false;
+            string opened = test.FullName;
+            test.FullName = "staged";
+            Check(close.Saved(false, test) == null && close.UncertainSave);
+            Check(close.Saved(true, test) == "staged" && !close.UncertainSave && close.Confirm());
+            Check(close.Saved(false, test) == null);
+            try { close.Confirm(); throw new Exception("accepted failed last save"); }
+            catch (IOException) { }
+            test.FullName = opened;
             var turn = new Launcher.Turn { holder = new Launcher.Holder {
                 label = "A", message = "예상 매출 수정", startedAt = "2026-12-15T01:00:30.1234567Z" } };
             string caption = Desktop.Description(turn, DateTimeOffset.Parse("2026-12-15T01:02:35Z"));
