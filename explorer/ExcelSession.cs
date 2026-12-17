@@ -34,6 +34,22 @@ internal sealed class ExcelSession : IDisposable
             return true;
         }
 
+        // Excel also reports a cancelled Save As as a failed save. Only the
+        // latest save decides, so a later save with a readable path clears
+        // the doubt. Returns that path, or null when it stays uncertain.
+        internal string Saved(bool success, dynamic workbook)
+        {
+            UncertainSave = true;
+            if (!success) return null;
+            try
+            {
+                string path = (string)workbook.FullName;
+                UncertainSave = false;
+                return path;
+            }
+            catch (COMException) { return null; }
+        }
+
         internal void StillOpen(dynamic workbook)
         {
             // BeforeClose precedes the unsaved-changes prompt. If the
@@ -51,9 +67,8 @@ internal sealed class ExcelSession : IDisposable
         if (!success && (cancelled || bypass)) { cancelled = false; return; }
         cancelled = false;
         // Save As can be followed by Close before the next timer tick.
-        if (!success) { close.UncertainSave = true; return; }
-        try { LastPath = (string)((dynamic)book).FullName; }
-        catch (COMException) { close.UncertainSave = true; }
+        string path = close.Saved(success, book);
+        if (path != null) LastPath = path;
     }
 
     // Only cancel and record here. Excel waits for this handler, so any

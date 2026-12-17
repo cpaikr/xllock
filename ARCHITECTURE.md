@@ -241,7 +241,10 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
 5. Track the workbook's COM identity across saves. AfterSave captures
    Save As even before the next poll. BeforeClose alone cannot prove
    closure because it can be cancelled. Require closure evidence as well
-   (two collection absences, exit or sustained disconnection). Busy calls
+   (two collection absences, exit or sustained disconnection). Excel
+   reports a cancelled Save As as a failed save, so only the latest save
+   decides: a failed last save, or one whose path cannot be read, blocks
+   publication, and a later successful save clears it. Busy calls
    and transient file-handle gaps do not release the request. A changed
    destination stays where the person saved it. It joins the series only
    by the normal filename rule. The launcher cancels publication of the
