@@ -1,8 +1,8 @@
 # Architecture
 
-**Status: 0.3.1 adds Explorer menu access keys. Explorer and the CLI
-share folder-local suffix decisions introduced in 0.3.0. Unreleased:
-[checkpoints](#checkpoints) publish a version from F12 without closing.**
+**Status: 0.3.2 adds [checkpoints](#checkpoints): F12 in an Explorer
+edit publishes a version without closing. Explorer and the CLI share
+folder-local suffix decisions introduced in 0.3.0.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
@@ -263,7 +263,7 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
 
 ### Checkpoints
 
-After 0.3.1 (unreleased) the launcher passes `--checkpoints`, a hidden handshake that
+Since 0.3.2 the launcher passes `--checkpoints`, a hidden handshake that
 earlier CLIs reject before admission, and `Registration.CheckCli`
 requires `manual --checkpoints --help` to succeed. A new launcher
 therefore never talks to an older CLI. During a writable session:

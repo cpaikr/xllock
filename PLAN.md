@@ -838,7 +838,7 @@ cover edit, read, cancel and waiting. Real Excel and synced folders remain
 unverified. [v0.3.0](https://github.com/cpaikr/xllock/releases/tag/v0.3.0)
 shipped on 2026-12-16.
 
-### Explorer access keys (0.3.1)
+### Explorer access keys (0.3.1, published)
 
 The classic menu now offers X for edit, L for browse and K for activity.
 Windows reported A for Copy as path and B for Bandizip. The offline builds
@@ -847,11 +847,10 @@ based on 30cd410. Installed the backport without changing the CLI. See
 `.tmp/keys/final/xllock-explorer.exe` and `.tmp/keys/original-0.2.6.exe`.
 Shell enumeration showed each key once for all three placeholder formats.
 Real keyboard activation and cloud-specific menus remain unverified.
-Track certification and publication in the [release runs](https://github.com/cpaikr/xllock/actions/workflows/release.yml)
-for [PR #13](https://github.com/cpaikr/xllock/pull/13) under the
-[release runbook](docs/release.md).
+[v0.3.1](https://github.com/cpaikr/xllock/releases/tag/v0.3.1) shipped
+on 2026-12-16.
 
-### Checkpoints from F12 (unreleased)
+### Checkpoints from F12 (0.3.2)
 
 On 2026-12-17 the owner approved keeping a version without closing:
 F12 / Save As offers to publish the current state as the next version and
@@ -917,9 +916,19 @@ violation in 3 of 5 runs (0 of 8 for the base commit). `CheckCli` now
 checks `manual --checkpoints` in place of `manual`, keeping three
 launches; 5 of 5 then passed. The cause of the lingering handle is not
 established.
-**Pending:** the end-to-end pass with the built launcher in real Excel,
-to be done by the owner by hand. Two attempts driven by screen control
-were stopped; screen control is not used for it again.
+End-to-end pass, 2026-12-17, by the owner by hand in real Excel with the
+built launcher and CLI on an invented series (`.tmp/f12-e2e/`): two
+kept versions then Ctrl+S and close produced `0900 -> 1621 -> 1622 ->
+1623`, each ledger line `published` from the previous version with run
+ids `<run>-1`, `<run>-2` and `<run>`, and no staging leftovers. F12 with
+nothing changed published nothing. The owner reported the second button
+cut to "다른 이름으로 저"; the prompt now sizes itself to its text, and
+an offscreen rendering showed every caption whole. Closing right after a
+checkpoint (expected: no duplicate) was not exercised in real Excel; the
+protocol test covers it. Two later runs were set aside by the owner as
+not done properly.
+Track certification and publication in the [release runs](https://github.com/cpaikr/xllock/actions/workflows/release.yml)
+under the [release runbook](docs/release.md).
 
 ## Open decisions
 

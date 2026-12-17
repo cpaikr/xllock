@@ -161,7 +161,7 @@ before moving or deleting the launcher.
    It becomes the next base only if it is the newest eligible series member.
    Never overwrite an existing version. Use Ctrl+S for normal handoff.
 
-To keep a version **without closing**, press **F12** (or File > Save As >
+From 0.3.2, to keep a version **without closing**, press **F12** (or File > Save As >
 Save) in the editing window. Instead of Excel's dialog, xllock asks:
 
 - **새 버전으로 남기고 계속 편집** saves the working copy, publishes it as the
