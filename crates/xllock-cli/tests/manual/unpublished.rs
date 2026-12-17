@@ -67,6 +67,24 @@ fn a_lost_edit_is_reported_until_a_successful_run_resolves_it() {
 }
 
 #[test]
+fn a_copy_saved_while_the_resolving_run_works_stays_unresolved() {
+    let w = Work::new();
+    w.file(BASE, "start");
+    let series = &w.arg(BASE);
+    let turn = lose(series, "start+User");
+    let staged = turn["staged"].as_str().unwrap();
+    let id = status(series)["unpublishedEdits"][0]["runId"].as_str().unwrap().to_owned();
+
+    // The person saves the copy again after the run checked it.
+    let later = format!("append={staged}|more");
+    let resolving = run(&["--series", series, "--resolves", &id], &[&later, "copy-base=+User"]);
+    assert_eq!(resolving.ok()["output"]["published"], true);
+    assert!(warned(&resolving.json), "{}", resolving.json);
+    assert_eq!(w.ledger(KEY).last().unwrap()["resolves"], Value::Null);
+    assert_eq!(status(series)["unpublishedEdits"][0]["runId"], json!(id));
+}
+
+#[test]
 fn a_declined_edit_is_resolved_without_a_new_version_or_by_deleting_the_copy() {
     let w = Work::new();
     w.file(BASE, "start");

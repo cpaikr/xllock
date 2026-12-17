@@ -937,14 +937,15 @@ agent had also retried `run` and asked the person instead of using
 
 - The CLI records the edit when the launcher's pipe is lost, and
   `status`, `wait` and `run` warn until `run --resolves <run id>` or the
-  working copy is gone. Warnings, not a refusal: only the locks govern
+  working copy is gone. A copy saved again during that run stays
+  unresolved. Warnings, not a refusal: only the locks govern
   admission.
 - The `locked` hint gives the `xllock wait` command and says when a person
   holds the turn.
 - The likely cause of the unconfirmed close is fixed separately, see
   [Cancelled Save As](#cancelled-save-as-blocked-publication-unreleased).
 
-Checks: seven protocol tests in `tests/manual/unpublished.rs`; not exercised
+Checks: eight protocol tests in `tests/manual/unpublished.rs`; not exercised
 with real Excel.
 
 Track certification and publication in the [release runs](https://github.com/cpaikr/xllock/actions/workflows/release.yml)

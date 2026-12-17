@@ -135,7 +135,9 @@ A success can carry `warnings[]`; pass them on.
   Explorer edit ended unpublished, usually with saved changes, because Excel's close could
   not be confirmed, the launcher was lost, or publication was refused. It
   repeats until a run resolves it or its working copy is gone. From `run`
-  it means your version was published without that edit.
+  it means the run did not account for that edit, or the copy was saved
+  again while the run worked. It says nothing about your own output: read
+  `output.published`.
 - `unchanged_output`: the staged file equals the base. Nothing published.
 - `newer_version_exists`: another file appeared around the final move.
   Your output was published. Tell the user and compare before continuing.

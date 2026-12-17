@@ -63,7 +63,9 @@ pub struct Prepared {
     started: Instant,
     waited: Duration,
     notices: Vec<Notice>,
-    resolves: Vec<String>,
+    /// The unpublished edits this run accounts for, each with its working
+    /// copy's digest when the run checked that it was closed.
+    resolves: Vec<(ledger::UnpublishedEdit, Digest)>,
     editor: Editor,
     /// Checkpoints attempted so far; names the next checkpoint's folder.
     checkpoints: u32,
@@ -326,7 +328,7 @@ fn prepare(
     }
     let ledger_path = series.ledger_path();
     let lines = series.history().map_err(Error::io("read", &ledger_path))?;
-    let mut unpublished = series.unpublished_edits().map_err(Error::io("read", &ledger_path))?;
+    let unpublished = series.unpublished_edits().map_err(Error::io("read", &ledger_path))?;
     if let Some(unknown) = request.resolves.iter().find(|id| !unpublished.iter().any(|e| e.run_id == **id)) {
         return Err(Error::InvalidResolves { run_id: unknown.clone() });
     }
@@ -341,7 +343,16 @@ fn prepare(
         record_refusal(&series, request, waited, Refused::OpenElsewhere { open: still_open.len() });
         return Err(Error::OpenElsewhere { open: still_open });
     }
-    unpublished.retain(|e| !request.resolves.contains(&e.run_id));
+    let (resolving, unpublished): (Vec<_>, Vec<_>) =
+        unpublished.into_iter().partition(|e| request.resolves.contains(&e.run_id));
+    // The run accounts for the copies as they are now; a later save is new.
+    let resolves = resolving
+        .into_iter()
+        .map(|e| match Digest::of_file(&e.staged) {
+            Ok(digest) => Ok((e, digest)),
+            Err(source) => Err(Error::io("hash", &e.staged)(source)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let notices = unrecorded_newest(&lines, &newest.file, newest_digest)
         .into_iter()
         .chain(unpublished_notices(&unpublished))
@@ -362,7 +373,7 @@ fn prepare(
         started,
         waited,
         notices,
-        resolves: request.resolves.clone(),
+        resolves,
         editor,
         checkpoints: 0,
         indicator,
@@ -446,7 +457,8 @@ impl Prepared {
     /// output exists, and nothing the child started is still running; then
     /// append to the ledger and release the lock. A staged output that is
     /// not published stays where it is.
-    pub fn finish(self, child: ChildEnd) -> Result<Finished, Error> {
+    pub fn finish(mut self, child: ChildEnd) -> Result<Finished, Error> {
+        let changed = self.drop_changed_resolutions();
         let staged = self.record.staged.clone();
         let run_id = self.record.run_id.clone();
         let attempt = self.publish(&staged, &run_id, child, true);
@@ -460,6 +472,7 @@ impl Prepared {
         drop(lock);
         let publication = attempt.result?;
         kept.extend(notices);
+        kept.extend(unpublished_notices(&changed));
         Ok(Finished { series, record, base_digest, publication, waited, notices: kept })
     }
 
@@ -486,6 +499,21 @@ impl Prepared {
             .collect()
     }
 
+    /// Stops resolving an unpublished edit whose working copy was opened or
+    /// saved while the child ran, and returns those edits: this run never
+    /// saw that save, so the warning about it stays.
+    fn drop_changed_resolutions(&mut self) -> Vec<ledger::UnpublishedEdit> {
+        let (kept, changed) = std::mem::take(&mut self.resolves).into_iter().partition(|(e, digest)| {
+            // A deleted copy is settled anyway. Probe first: a save and
+            // close after the hash would go unseen.
+            !e.staged.is_file()
+                || (!crate::probe::open_elsewhere(&e.staged).unwrap_or(true)
+                    && Digest::of_file(&e.staged).is_ok_and(|now| now == *digest))
+        });
+        self.resolves = kept;
+        changed.into_iter().map(|(e, _)| e).collect::<Vec<_>>()
+    }
+
     fn staged_name(&self) -> Option<String> {
         Some(self.record.staged.file_name()?.to_str()?.to_owned())
     }
@@ -509,7 +537,7 @@ impl Prepared {
             child_ms: Some(millis(child_time)),
             overhead_ms: Some(millis(self.started.elapsed().saturating_sub(self.waited + child_time))),
             unpublished_edit: None,
-            resolves: self.resolves.clone(),
+            resolves: self.resolves.iter().map(|(e, _)| e.run_id.clone()).collect(),
         }
     }
 

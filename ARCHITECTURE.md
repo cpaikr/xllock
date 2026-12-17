@@ -536,6 +536,9 @@ invocation by `run` and `status`.
   file still exists, and no `published` or `no_output` line `resolves` its
   run id. Resolutions count across suffix groups. `run --resolves` refuses
   with `open_elsewhere` while the copy is open, since it may yet be saved.
+  It hashes each copy it resolves before the child starts and again before
+  its line is written; a copy opened or saved in between stays unresolved
+  and the run warns about it, since the run never saw that save.
   `status` lists these as `unpublishedEdits`; `status`, `wait` and
   `run` warn with `unpublished_edit`. This informs and never blocks: only
   the locks govern admission. The launcher's `cancel` (unchanged, or saved
