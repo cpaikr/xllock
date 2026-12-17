@@ -1,5 +1,6 @@
 //! Failures, each carrying what the caller needs to act on it.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -75,6 +76,9 @@ pub struct PublishedEdit {
 pub enum Error {
     /// Another holder kept the lock past `--wait`.
     Locked {
+        /// The path the caller named, or `None` when only a grouping
+        /// decision or another command's start is in the way.
+        series: Option<PathBuf>,
         waited: Duration,
         holder: Option<Box<HolderRecord>>,
     },
@@ -84,6 +88,10 @@ pub enum Error {
         base: String,
         changed_bytes: bool,
         publications: Vec<PublishedEdit>,
+    },
+    /// `--resolves` names no unresolved unpublished edit.
+    InvalidResolves {
+        run_id: String,
     },
     /// At least one member is open for editing elsewhere.
     OpenElsewhere {
@@ -198,9 +206,10 @@ impl Error {
             Self::ChildFailed { .. } => ErrorCode::ChildFailed,
             Self::BaseModified { .. } => ErrorCode::BaseModified,
             Self::PublishFailed { .. } => ErrorCode::PublishFailed,
-            Self::InvalidBase { .. } | Self::InvalidRoot { .. } | Self::ReservedName { .. } => {
-                ErrorCode::InvalidInvocation
-            }
+            Self::InvalidBase { .. }
+            | Self::InvalidResolves { .. }
+            | Self::InvalidRoot { .. }
+            | Self::ReservedName { .. } => ErrorCode::InvalidInvocation,
             Self::Io { .. } => ErrorCode::IoError,
         }
     }
@@ -208,7 +217,7 @@ impl Error {
     /// For people; may change between versions.
     pub fn message(&self) -> String {
         match self {
-            Self::Locked { waited, holder } => {
+            Self::Locked { waited, holder, .. } => {
                 let who = holder.as_ref().map_or_else(
                     || "another process".to_owned(),
                     |h| match &h.label {
@@ -274,15 +283,33 @@ impl Error {
                 format!("the series name {name} is a Windows reserved device name; xllock refuses it")
             }
             Self::InvalidBase { base } => format!("--base {base} is not an existing version of the series"),
+            Self::InvalidResolves { run_id } => {
+                format!("--resolves {run_id} is not an unresolved unpublished edit of the series")
+            }
             Self::InvalidRoot { root } => format!("--root {} is not an existing folder", root.display()),
             Self::Io { action, path, source } => format!("could not {action} {}: {source}", path.display()),
         }
     }
 
     /// What to do next, when there is a specific recovery.
-    pub const fn hint(&self) -> Option<&'static str> {
-        Some(match self {
-            Self::Locked { .. } => "retry later; another writer is saving this series",
+    pub fn hint(&self) -> Option<Cow<'static, str>> {
+        Some(Cow::Borrowed(match self {
+            Self::Locked { series: None, .. } => {
+                "another xllock command or a person editing in Excel is using this series; use xllock wait on it, then retry"
+            }
+            Self::Locked { series: Some(series), holder, .. } => {
+                let who = match holder {
+                    Some(h) if h.manual => "a person is editing in Excel, which can take long",
+                    Some(_) => "another writer is saving this series",
+                    None => "another writer or a person editing in Excel has the turn",
+                };
+                return Some(Cow::Owned(format!(
+                    "{who}. Keep this running in the background instead of retrying: xllock wait --series \"{}\" \
+                     --holder \"<you>\" --message \"<intended edit>\" --timeout 3600. When it returns, repeat status \
+                     and read the latest version before planning",
+                    series.display()
+                )));
+            }
             Self::BaseMoved { .. } => {
                 "read the current bytes, replan, then pass --expect-base and --expect-base-sha256"
             }
@@ -299,9 +326,10 @@ impl Error {
                 "keep details.staged, close editors, compare with the latest version and replan before retrying; never overwrite or auto-merge"
             }
             Self::InvalidBase { .. } => "pass the file name of an existing version of the same series",
+            Self::InvalidResolves { .. } => "read unpublishedEdits in xllock status; another run may have resolved it",
             Self::InvalidRoot { .. } => "pass an existing folder, or omit --root to audit the current folder",
             Self::ReservedName { .. } => "rename the workbook series; names such as CON, NUL, or COM1 are not allowed",
             Self::Io { .. } => return None,
-        })
+        }))
     }
 }

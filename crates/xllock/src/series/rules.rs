@@ -15,7 +15,7 @@ use super::{SeriesRef, Version};
 use crate::Digest;
 use crate::activity::plain_directory;
 use crate::error::{Error, NoSeriesReason};
-use crate::ledger::{self, Line};
+use crate::ledger::{self, Line, UnpublishedEdit};
 use crate::lock::{SeriesLock, open_lock_file};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +70,7 @@ pub(super) struct Pin {
 }
 
 fn busy() -> Error {
-    Error::Locked { waited: Duration::ZERO, holder: None }
+    Error::Locked { series: None, waited: Duration::ZERO, holder: None }
 }
 
 fn shared(path: &Path) -> Result<File, Error> {
@@ -146,6 +146,14 @@ impl SeriesRef {
         let mut lines = ledger::read(&self.ledger_path())?;
         lines.retain(|line| line.run().is_some_and(|e| self.admits(&e.output)));
         Ok(lines)
+    }
+
+    /// Unresolved Explorer edits of this group. A run may resolve one under
+    /// another grouping, so every line counts as a possible resolution.
+    pub(crate) fn unpublished_edits(&self) -> io::Result<Vec<UnpublishedEdit>> {
+        let mut edits = ledger::unpublished_edits(&ledger::read(&self.ledger_path())?, &self.staging_dir());
+        edits.retain(|e| e.staged.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.admits(n)));
+        Ok(edits)
     }
 
     fn report(&self, versions: &[Version]) -> Result<Report, Error> {

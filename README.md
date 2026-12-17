@@ -180,6 +180,11 @@ xllock or another program has one open), nothing is published, the copy
 it tried stays in `.xllock/staging/` and you can keep editing. Ctrl+S is
 unchanged. Read-only views do not intercept Save As.
 
+If a saved edit cannot be published when you close, nothing is lost: the
+working copy stays in `.xllock/staging/` and the message shows its path.
+From 0.3.3 agents working on the series are also told about it until one of
+them includes it, you decline it, or the working copy is deleted.
+
 Since Explorer **0.2.5**, a normal save and close finishes
 silently. Closing after Save As shows a three-second notice in the lower
 right without taking focus. Warnings and errors still require acknowledgment.

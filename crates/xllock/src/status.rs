@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 
 use crate::digest::Digest;
 use crate::error::{Error, NoSeriesReason};
-use crate::ledger::Entry;
+use crate::ledger::{Entry, UnpublishedEdit};
 use crate::lock::{HolderRecord, SeriesLock};
 use crate::series::{SeriesRef, Version};
-use crate::{Notice, duplicates_of, open_members, unrecorded_newest};
+use crate::{Notice, duplicates_of, open_members, unpublished_notices, unrecorded_newest};
 
 /// How many of the newest ledger entries `status` reports.
 pub const LEDGER_TAIL: usize = 10;
@@ -26,6 +26,8 @@ pub struct Status {
     pub duplicates_of_newest: Vec<String>,
     /// Staged outputs of this series that no running run owns.
     pub staged: Vec<PathBuf>,
+    /// Explorer edits that ended unpublished and are unresolved.
+    pub unpublished: Vec<UnpublishedEdit>,
     /// The last [`LEDGER_TAIL`] run entries, oldest first. Refusals are
     /// left out: they are for measuring contention from the ledger file, and
     /// the current refusal conditions are reported above.
@@ -93,6 +95,8 @@ pub fn status(path: &Path) -> Result<Status, Error> {
     let lines = series.history().map_err(Error::io("read", &ledger_path))?;
     let mut notices: Vec<Notice> =
         newest_digest.and_then(|d| unrecorded_newest(&lines, &newest.file, d)).into_iter().collect();
+    let unpublished = series.unpublished_edits().map_err(Error::io("read", &ledger_path))?;
+    notices.extend(unpublished_notices(&unpublished));
     // A run holds the lock but its record could not be read, so which
     // staged folder is its own is unknown: none is called a leftover.
     if owner_unknown && !staged.is_empty() {
@@ -117,6 +121,7 @@ pub fn status(path: &Path) -> Result<Status, Error> {
         open: probed.open,
         duplicates_of_newest,
         staged,
+        unpublished,
         ledger,
         notices,
     })

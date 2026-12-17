@@ -15,6 +15,7 @@ use crate::lock::{HolderRecord, SeriesLock};
 use crate::run::EditMessage;
 use crate::series::SeriesRef;
 use crate::status::{LockState, lock_state};
+use crate::{Notice, unpublished_notices};
 
 const DELETE_ON_CLOSE: u32 = 0x0400_0000;
 const SHARE_READ: u32 = 1;
@@ -143,7 +144,13 @@ pub fn snapshot(path: &Path) -> Result<Snapshot, Error> {
 
 /// Observe the latest confirmed name at admission. No editing turn is
 /// reserved after this returns. A fresh read and run guards are required.
-pub fn wait(path: &Path, timeout: Duration, label: Option<&str>, message: &EditMessage) -> Result<String, Error> {
+/// The notices name edits the person saved that are not in that version.
+pub fn wait(
+    path: &Path,
+    timeout: Duration,
+    label: Option<&str>,
+    message: &EditMessage,
+) -> Result<(String, Vec<Notice>), Error> {
     let series = SeriesRef::pinned(path)?;
     let started = Instant::now();
     let Some(_lock) =
@@ -154,7 +161,8 @@ pub fn wait(path: &Path, timeout: Duration, label: Option<&str>, message: &EditM
             .then(|| HolderRecord::read(&series.holder_path()))
             .flatten()
             .map(Box::new);
-        return Err(Error::Locked { waited: started.elapsed(), holder });
+        return Err(Error::Locked { series: Some(path.to_owned()), waited: started.elapsed(), holder });
     };
-    latest(&series, path)
+    let unpublished = series.unpublished_edits().map_err(Error::io("read", series.ledger_path()))?;
+    Ok((latest(&series, path)?, unpublished_notices(&unpublished).collect()))
 }

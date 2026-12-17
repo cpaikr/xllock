@@ -44,14 +44,17 @@ pub fn run(command: Command, started: Instant) -> Result<Output, Failure> {
         }
         Command::Wait(args) => {
             let message = edit_message(&args.message, "wait")?;
-            let base = xllock::activity::wait(
+            let (base, notices) = xllock::activity::wait(
                 &args.series,
                 Duration::from_secs(args.timeout),
                 args.holder.as_deref(),
                 &message,
             )
             .map_err(|e| failure(&e))?;
-            Ok(Output { result: json!({"base": base, "waitedMs": millis(started.elapsed())}), warnings: vec![] })
+            Ok(Output {
+                result: json!({"base": base, "waitedMs": millis(started.elapsed())}),
+                warnings: notices.into_iter().map(Warning::from).collect(),
+            })
         }
         Command::Audit(args) => {
             let root = args.root.unwrap_or_else(|| PathBuf::from("."));
@@ -178,6 +181,7 @@ fn run_child(args: RunArgs, started: Instant) -> Result<Output, Failure> {
         expect_base: args.expect_base,
         expect_digest: args.expect_base_sha256,
         base: args.base,
+        resolves: args.resolves,
         wait: Duration::from_secs(args.wait),
         holder: args.holder,
         message,
@@ -264,6 +268,7 @@ fn status_json(s: Status) -> Output {
         "openElsewhere": s.open.iter().map(|m| json!({"file": m.file, "owner": m.owner})).collect::<Vec<_>>(),
         "ambiguousLatest": ambiguous,
         "staged": s.staged.iter().map(|p| path(p)).collect::<Vec<_>>(),
+        "unpublishedEdits": s.unpublished,
         "ledger": s.ledger,
     });
     Output { result, warnings: s.notices.into_iter().map(Warning::from).collect() }
@@ -312,7 +317,7 @@ fn opt_path(p: Option<&Path>) -> Value {
 /// `error.details`.
 pub(crate) fn failure(e: &Error) -> Failure {
     let details = match e {
-        Error::Locked { waited, holder } => json!({"waitedMs": millis(*waited), "holder": holder}),
+        Error::Locked { waited, holder, .. } => json!({"waitedMs": millis(*waited), "holder": holder}),
         Error::BaseMoved { expected, base, publications, changed_bytes } => {
             let mut details = json!({"expected": expected, "base": base, "publications": publications});
             if *changed_bytes {
@@ -360,9 +365,10 @@ pub(crate) fn failure(e: &Error) -> Failure {
         }
         Error::ReservedName { name } => json!({"name": name}),
         Error::InvalidBase { base } => json!({"base": base}),
+        Error::InvalidResolves { run_id } => json!({"resolves": run_id}),
         Error::InvalidRoot { root } => json!({"root": path(root)}),
         Error::Io { path: p, .. } => json!({"path": path(p)}),
     };
-    let usage = matches!(e, Error::InvalidBase { .. } | Error::InvalidRoot { .. } | Error::ReservedName { .. });
-    Failure::new(e.code().as_str(), e.message(), e.hint().map(str::to_owned), details, usage)
+    let usage = e.code() == xllock::ErrorCode::InvalidInvocation;
+    Failure::new(e.code().as_str(), e.message(), e.hint().map(Into::into), details, usage)
 }

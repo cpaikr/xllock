@@ -45,6 +45,22 @@ fn unrecorded_newest(lines: &[ledger::Line], newest: &str, digest: Digest) -> Op
     })
 }
 
+/// One notice per Explorer edit that ended unpublished and is unresolved.
+fn unpublished_notices(edits: &[ledger::UnpublishedEdit]) -> impl Iterator<Item = Notice> + '_ {
+    edits.iter().map(|e| Notice {
+        code: "unpublished_edit",
+        message: format!(
+            "a person's Excel edit of {} ended unpublished, so the latest version may lack their changes: {}. Once it is \
+             closed, compare it with {}, tell the person, and when it is included or declined pass --resolves {} to \
+             xllock run",
+            e.base,
+            e.staged.display(),
+            e.base,
+            e.run_id
+        ),
+    })
+}
+
 /// Whether a read failed because another program holds the file open
 /// without read sharing (sharing or lock violation).
 fn held_open(e: &std::io::Error) -> bool {

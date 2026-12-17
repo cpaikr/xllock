@@ -24,7 +24,8 @@ an instant. Its `result` has `members` (oldest to newest), `base` (the
 newest), `baseSha256` (null when unreadable), `manualRequested` (waiting
 or editing), `lock` (`held`, and `holder` while held), `waiters` (from 0.2.6),
 `openElsewhere`, `ambiguousLatest`, `staged` (inactive copies, including
-unchanged and interrupted edits), and the last 10
+unchanged and interrupted edits), `unpublishedEdits` (from 0.3.3: `runId`,
+`finishedAt`, `base`, `staged`), and the last 10
 `ledger` entries. It can fail with `series_ambiguous`, `series_changed`,
 `no_series`, `invalid_invocation` or `io_error`.
 
@@ -80,6 +81,7 @@ you read. If the base moves again, compare again from that version.
 xllock run --series <path> --message <text> [--expect-base <file>]
            [--expect-base-sha256 <hex>]
            [--wait <seconds>] [--holder <label>] [--base <file>]
+           [--resolves <run id>]...
            -- <command> [args...]
 ```
 
@@ -97,6 +99,12 @@ xllock run --series <path> --message <text> [--expect-base <file>]
   ledger.
 - `--base`: only to settle `ambiguous_latest` with the version the person
   named, or to redo a write that was saved outside xllock (see below).
+- `--resolves` (from 0.3.3): the `runId` of an unpublished edit this run
+  includes or the person declined. Repeat it for several. It takes effect
+  only when the run succeeds, also when the command saves nothing, so a
+  declined edit can be settled with a command that does nothing. An id that
+  is not unresolved is refused: another run may already include the edit.
+  `open_elsewhere` naming the working copy means Excel still has it open.
 - Everything after `--` is the command, passed unchanged.
 
 In order, xllock locks, resolves base and output, checks `--expect-base`,
@@ -123,6 +131,11 @@ A success can carry `warnings[]`; pass them on.
 
 - `unrecorded_newest`: the newest version was saved outside xllock, usually
   by the person. Normal; the run carried on from it.
+- `unpublished_edit` (`status`, `wait` and `run`, from 0.3.3): a person's
+  Explorer edit ended unpublished, usually with saved changes, because Excel's close could
+  not be confirmed, the launcher was lost, or publication was refused. It
+  repeats until a run resolves it or its working copy is gone. From `run`
+  it means your version was published without that edit.
 - `unchanged_output`: the staged file equals the base. Nothing published.
 - `newer_version_exists`: another file appeared around the final move.
   Your output was published. Tell the user and compare before continuing.

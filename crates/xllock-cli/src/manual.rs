@@ -94,8 +94,9 @@ pub fn run(path: &Path) -> Result<Output, Failure> {
 /// The edit turn: the launcher reports `checkpoint` any number of times,
 /// then `closed`. Both locks stay held from the `edit` event until this
 /// returns, so no other writer starts between a checkpoint and further
-/// editing. Anything else, including EOF, abandons without publishing
-/// more; checkpoints already published stay.
+/// editing. Anything else publishes nothing more; checkpoints already
+/// published stay. `cancel` means the launcher knows nothing is left to
+/// publish. A lost pipe does not, so a changed working copy is recorded.
 fn edit(mut prepared: Prepared, rx: &mpsc::Receiver<String>) -> Result<Output, Failure> {
     let mut started = Instant::now();
     let mut published = Vec::new();
@@ -137,21 +138,37 @@ fn edit(mut prepared: Prepared, rx: &mpsc::Receiver<String>) -> Result<Output, F
                 // after a publication; the launcher makes it before copying.
                 reply["checkpoint"] =
                     json!(prepared.prepare_checkpoint().unwrap_or_else(|_| prepared.checkpoint_path()));
-                event(&reply)?;
-            }
-            _ => {
-                // Only an empty folder for an unused copy goes.
-                if let Some(pending) = prepared.checkpoint_path().parent() {
-                    let _ = std::fs::remove_dir(pending);
+                // A reply nobody reads means the launcher is gone.
+                if event(&reply).is_err() {
+                    return Ok(lost(prepared, started.elapsed(), &published));
                 }
+            }
+            Ok("cancel") => {
+                remove_pending(&prepared);
                 return Ok(cancelled_after(&published));
             }
+            _ => return Ok(lost(prepared, started.elapsed(), &published)),
         }
     }
     let end = ChildEnd { exit: Ok(0), child: started.elapsed(), still_running: vec![] };
     let mut output = prepared.finish(end).map(run_json).map_err(|e| failure(&e))?;
     output.result["checkpoints"] = json!(published);
     Ok(output)
+}
+
+/// Removes the folder for a checkpoint copy that was never made.
+fn remove_pending(prepared: &Prepared) {
+    if let Some(pending) = prepared.checkpoint_path().parent() {
+        let _ = std::fs::remove_dir(pending);
+    }
+}
+
+/// The launcher went away without saying how the edit ended.
+fn lost(prepared: Prepared, edited: Duration, published: &[Value]) -> Output {
+    remove_pending(&prepared);
+    let mut output = cancelled_after(published);
+    output.warnings = prepared.abandon(edited).into_iter().map(Warning::from).collect();
+    output
 }
 
 fn cancelled_after(published: &[Value]) -> Output {

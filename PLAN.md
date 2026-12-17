@@ -927,6 +927,26 @@ an offscreen rendering showed every caption whole. Closing right after a
 checkpoint (expected: no duplicate) was not exercised in real Excel; the
 protocol test covers it. Two later runs were set aside by the owner as
 not done properly.
+### Unpublished Explorer edits (0.3.3, not released)
+
+On 2026-12-17 a saved Explorer edit was not published because the launcher
+could not confirm Excel's close. The lock was released, the ledger had no
+line, and `status` still named the older version as the base. The waiting
+agent had also retried `run` and asked the person instead of using
+`xllock wait`, which the `locked` hint did not mention.
+
+- The CLI records the edit when the launcher's pipe is lost, and
+  `status`, `wait` and `run` warn until `run --resolves <run id>` or the
+  working copy is gone. Warnings, not a refusal: only the locks govern
+  admission.
+- The `locked` hint gives the `xllock wait` command and says when a person
+  holds the turn.
+- The likely cause of the unconfirmed close is fixed separately, see
+  [Cancelled Save As](#cancelled-save-as-blocked-publication-unreleased).
+
+Checks: seven protocol tests in `tests/manual/unpublished.rs`; not exercised
+with real Excel.
+
 Track certification and publication in the [release runs](https://github.com/cpaikr/xllock/actions/workflows/release.yml)
 under the [release runbook](docs/release.md).
 

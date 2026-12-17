@@ -233,6 +233,12 @@ pub struct RunArgs {
     #[arg(long, value_name = "FILE")]
     pub base: Option<String>,
 
+    /// The run id of an unpublished edit (status `unpublishedEdits`) that
+    /// this write includes or the person declined. Repeatable. Stops the
+    /// warning about it once this run succeeds.
+    #[arg(long, value_name = "RUN_ID")]
+    pub resolves: Vec<String>,
+
     /// The command to run, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<String>,

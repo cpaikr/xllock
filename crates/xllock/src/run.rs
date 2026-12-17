@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::digest::Digest;
-use crate::error::{ChildFailure, Error, NoSeriesReason, PublishBlock, PublishedEdit};
+use crate::error::{ChildFailure, Error, NoSeriesReason, OpenMember, PublishBlock, PublishedEdit};
 use crate::indicator::Editor;
 use crate::ledger::{self, Entry, HeldBy, Line, Outcome, Refusal, Refused, RefusedOutcome, millis};
 use crate::lock::{HolderFile, HolderRecord, SeriesLock};
 use crate::series::{SeriesRef, Version};
 use crate::stamp::Stamp;
-use crate::{Notice, duplicates_of, open_members, unrecorded_newest};
+use crate::{Notice, duplicates_of, open_members, unpublished_notices, unrecorded_newest};
 
 /// A writer supplies the intended edit before attempting the lock.
 #[derive(Debug, Clone)]
@@ -41,6 +41,8 @@ pub struct Request {
     pub expect_digest: Option<Digest>,
     /// The base the caller chose to settle `ambiguous_latest`.
     pub base: Option<String>,
+    /// Run ids of unpublished edits this run accounts for.
+    pub resolves: Vec<String>,
     pub wait: Duration,
     pub holder: Option<String>,
     pub message: EditMessage,
@@ -61,6 +63,7 @@ pub struct Prepared {
     started: Instant,
     waited: Duration,
     notices: Vec<Notice>,
+    resolves: Vec<String>,
     editor: Editor,
     /// Checkpoints attempted so far; names the next checkpoint's folder.
     checkpoints: u32,
@@ -176,7 +179,7 @@ pub fn begin(request: &Request) -> Result<Prepared, Error> {
             .then(|| HolderRecord::read(&series.holder_path()))
             .flatten();
         record_refusal(&series, request, waited, Refused::Locked { held_by: holder.as_ref().map(HeldBy::from) });
-        return Err(Error::Locked { waited, holder: holder.map(Box::new) });
+        return Err(Error::Locked { series: Some(request.series.clone()), waited, holder: holder.map(Box::new) });
     };
     prepare(series, request, lock, wait_started.elapsed(), Editor::Cli)
 }
@@ -197,15 +200,17 @@ impl Manual {
             expect_base: None,
             expect_digest: None,
             base: None,
+            resolves: Vec::new(),
             wait: Duration::ZERO,
             holder: Some("Explorer".into()),
             message: EditMessage("사용자가 Excel에서 직접 편집 중".into()),
             started: Instant::now(),
         };
         let manual = series.manual_path();
-        let reservation = SeriesLock::acquire(&manual, crate::lock::POLL)
-            .map_err(Error::io("reserve", &manual))?
-            .ok_or(Error::Locked { waited: request.started.elapsed(), holder: None })?;
+        let reservation =
+            SeriesLock::acquire(&manual, crate::lock::POLL).map_err(Error::io("reserve", &manual))?.ok_or_else(
+                || Error::Locked { series: Some(path.to_owned()), waited: request.started.elapsed(), holder: None },
+            )?;
         Ok(Self { series, request, _reservation: reservation })
     }
 
@@ -213,6 +218,7 @@ impl Manual {
         let path = self.series.lock_path();
         let lock = SeriesLock::acquire(&path, Duration::ZERO).map_err(Error::io("lock", &path))?.ok_or_else(|| {
             Error::Locked {
+                series: Some(self.request.series.clone()),
                 waited: self.request.started.elapsed(),
                 holder: HolderRecord::read(&self.series.holder_path()).map(Box::new),
             }
@@ -320,7 +326,26 @@ fn prepare(
     }
     let ledger_path = series.ledger_path();
     let lines = series.history().map_err(Error::io("read", &ledger_path))?;
-    let notices = unrecorded_newest(&lines, &newest.file, newest_digest).into_iter().collect();
+    let mut unpublished = series.unpublished_edits().map_err(Error::io("read", &ledger_path))?;
+    if let Some(unknown) = request.resolves.iter().find(|id| !unpublished.iter().any(|e| e.run_id == **id)) {
+        return Err(Error::InvalidResolves { run_id: unknown.clone() });
+    }
+    // Excel can outlive the launcher. Settling a copy it may still save
+    // would hide that save for good.
+    let still_open: Vec<_> = unpublished
+        .iter()
+        .filter(|e| request.resolves.contains(&e.run_id) && crate::probe::open_elsewhere(&e.staged).unwrap_or(true))
+        .map(|e| OpenMember { file: e.staged.display().to_string(), owner: crate::probe::owner(&e.staged) })
+        .collect();
+    if !still_open.is_empty() {
+        record_refusal(&series, request, waited, Refused::OpenElsewhere { open: still_open.len() });
+        return Err(Error::OpenElsewhere { open: still_open });
+    }
+    unpublished.retain(|e| !request.resolves.contains(&e.run_id));
+    let notices = unrecorded_newest(&lines, &newest.file, newest_digest)
+        .into_iter()
+        .chain(unpublished_notices(&unpublished))
+        .collect();
 
     let run_dir = record.staged.parent().expect("the staged output is inside its run folder");
     std::fs::create_dir_all(series.staging_dir()).map_err(Error::io("create", run_dir))?;
@@ -337,6 +362,7 @@ fn prepare(
         started,
         waited,
         notices,
+        resolves: request.resolves.clone(),
         editor,
         checkpoints: 0,
         indicator,
@@ -423,7 +449,7 @@ impl Prepared {
     pub fn finish(self, child: ChildEnd) -> Result<Finished, Error> {
         let staged = self.record.staged.clone();
         let run_id = self.record.run_id.clone();
-        let attempt = self.publish(&staged, &run_id, child);
+        let attempt = self.publish(&staged, &run_id, child, true);
         if let Some(pending) = self.pending_checkpoint_dir() {
             let _ = std::fs::remove_dir(pending); // only when the launcher left it empty
         }
@@ -435,6 +461,63 @@ impl Prepared {
         let publication = attempt.result?;
         kept.extend(notices);
         Ok(Finished { series, record, base_digest, publication, waited, notices: kept })
+    }
+
+    /// Ends an Explorer edit whose close the launcher never confirmed, and
+    /// releases the lock. Publishes nothing. A working copy that differs
+    /// from the base, cannot be read, or is still open in Excel (and may
+    /// yet be saved) is recorded so that later writers hear of it.
+    pub fn abandon(self, edited: Duration) -> Vec<Notice> {
+        let staged = self.staged_path();
+        // Probe first: a save and close after the hash would go unseen.
+        let open = crate::probe::open_elsewhere(staged).unwrap_or(true);
+        let digest = Digest::of_file(staged).ok();
+        let left = staged.is_file() && (open || digest != Some(self.base_digest));
+        if !left {
+            return Vec::new();
+        }
+        let mut entry = self.entry(&self.record.run_id, Outcome::Abandoned, edited);
+        entry.output_sha256 = digest;
+        entry.unpublished_edit = self.staged_name();
+        ledger::append(&self.series.ledger_path(), &Line::Run(entry))
+            .err()
+            .map(|e| self.ledger_notice(&e))
+            .into_iter()
+            .collect()
+    }
+
+    fn staged_name(&self) -> Option<String> {
+        Some(self.record.staged.file_name()?.to_str()?.to_owned())
+    }
+
+    /// A ledger line for the current base and output, less what the staged
+    /// file and child say.
+    fn entry(&self, run_id: &str, outcome: Outcome, child_time: Duration) -> Entry {
+        Entry {
+            finished_at: jiff::Timestamp::now(),
+            run_id: run_id.to_owned(),
+            holder: self.record.label.clone(),
+            message: self.record.message.clone(),
+            pid: self.record.pid,
+            base: self.record.base.clone(),
+            base_sha256: self.base_digest,
+            output: self.record.output.clone(),
+            outcome,
+            output_sha256: None,
+            child_exit_code: None,
+            waited_ms: Some(millis(self.waited)),
+            child_ms: Some(millis(child_time)),
+            overhead_ms: Some(millis(self.started.elapsed().saturating_sub(self.waited + child_time))),
+            unpublished_edit: None,
+            resolves: self.resolves.clone(),
+        }
+    }
+
+    fn ledger_notice(&self, e: &std::io::Error) -> Notice {
+        Notice {
+            code: "ledger_not_written",
+            message: format!("could not append to {}: {e}", self.series.ledger_path().display()),
+        }
     }
 
     /// Where the launcher copies the saved working copy before asking for
@@ -483,7 +566,7 @@ impl Prepared {
         let base = self.members.iter().find(|m| m.file == self.record.base).unwrap_or(newest);
         self.retarget(base.with_stamp(next));
         let child = ChildEnd { exit: Ok(0), child: since, still_running: vec![] };
-        let attempt = self.publish(&copy, &run_id, child);
+        let attempt = self.publish(&copy, &run_id, child, false);
         let notices = self.notices_for(&attempt);
         let publication = attempt.result?;
         if let Publication::Published { digest } = publication {
@@ -539,8 +622,9 @@ impl Prepared {
     }
 
     /// One publication attempt of `staged` to the current output name,
-    /// recorded in the ledger under `run_id`. The locks stay held.
-    fn publish(&self, staged: &Path, run_id: &str, child: ChildEnd) -> Attempt {
+    /// recorded in the ledger under `run_id`. The locks stay held. `last`
+    /// is false for a checkpoint, after which the edit continues.
+    fn publish(&self, staged: &Path, run_id: &str, child: ChildEnd, last: bool) -> Attempt {
         const SHARE_DELETE: u32 = 4;
         let ChildEnd { exit: child, child: child_time, still_running } = child;
         let staged = staged.to_path_buf();
@@ -623,22 +707,13 @@ impl Prepared {
             // Only an empty run folder goes; anything the child left stays.
             let _ = std::fs::remove_dir(staged.parent().expect("inside its run folder"));
         }
-        let entry = Line::Run(Entry {
-            finished_at: jiff::Timestamp::now(),
-            run_id: run_id.to_owned(),
-            holder: self.record.label.clone(),
-            message: self.record.message.clone(),
-            pid: self.record.pid,
-            base: self.record.base.clone(),
-            base_sha256: self.base_digest,
-            output: self.record.output.clone(),
-            outcome,
-            output_sha256,
-            child_exit_code: exit_code,
-            waited_ms: Some(millis(self.waited)),
-            child_ms: Some(millis(child_time)),
-            overhead_ms: Some(millis(self.started.elapsed().saturating_sub(self.waited + child_time))),
-        });
+        let mut entry = self.entry(run_id, outcome, child_time);
+        entry.output_sha256 = output_sha256;
+        entry.child_exit_code = exit_code;
+        if last && self.record.manual && staged_exists && result.is_err() {
+            entry.unpublished_edit = self.staged_name();
+        }
+        let entry = Line::Run(entry);
         let recorded = ledger::append(&self.series.ledger_path(), &entry);
 
         // Someone outside xllock (usually the person) may have saved a
@@ -677,10 +752,7 @@ impl Prepared {
             });
         }
         if let Err(e) = &attempt.recorded {
-            notices.push(Notice {
-                code: "ledger_not_written",
-                message: format!("could not append to {}: {e}", self.series.ledger_path().display()),
-            });
+            notices.push(self.ledger_notice(e));
         }
         notices
     }

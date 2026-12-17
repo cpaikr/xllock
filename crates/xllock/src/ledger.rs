@@ -1,8 +1,9 @@
 //! `.xllock/<series>.jsonl`: one line per run that got past the checks
 //! before its child, and one per run those checks refused.
 
+use std::collections::HashSet;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,9 @@ pub enum Outcome {
     ChildFailed,
     BaseModified,
     PublishFailed,
+    /// An Explorer edit ended without its close being confirmed, leaving a
+    /// changed working copy. xllock before 0.3.3 skips these lines.
+    Abandoned,
 }
 
 /// One ledger line. A line is told apart by its `outcome`: `refused` is a
@@ -71,6 +75,47 @@ pub struct Entry {
     /// the child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overhead_ms: Option<u64>,
+    /// The working copy's file name in this run's staging folder, when an
+    /// Explorer edit ended with changes that were not published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpublished_edit: Option<String>,
+    /// The run ids of unpublished edits this run accounted for. They count
+    /// only when the run succeeded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolves: Vec<String>,
+}
+
+/// An Explorer edit that ended without becoming a version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnpublishedEdit {
+    pub run_id: String,
+    pub finished_at: jiff::Timestamp,
+    /// The version the person was editing.
+    pub base: String,
+    pub staged: PathBuf,
+}
+
+/// Unpublished edits nobody has accounted for, oldest first. Deleting the
+/// working copy settles one too. Never opens a workbook.
+pub(crate) fn unpublished_edits(lines: &[Line], staging: &Path) -> Vec<UnpublishedEdit> {
+    let runs = || lines.iter().filter_map(Line::run);
+    let resolved: HashSet<&str> = runs()
+        .filter(|e| matches!(e.outcome, Outcome::Published | Outcome::NoOutput))
+        .flat_map(|e| e.resolves.iter().map(String::as_str))
+        .collect();
+    runs()
+        .filter(|e| !resolved.contains(e.run_id.as_str()))
+        .filter_map(|e| {
+            let staged = staging.join(&e.run_id).join(e.unpublished_edit.as_ref()?);
+            staged.is_file().then(|| UnpublishedEdit {
+                run_id: e.run_id.clone(),
+                finished_at: e.finished_at,
+                base: e.base.clone(),
+                staged,
+            })
+        })
+        .collect()
 }
 
 impl Entry {
@@ -254,6 +299,8 @@ mod tests {
             waited_ms: Some(1),
             child_ms: Some(2),
             overhead_ms: Some(3),
+            unpublished_edit: None,
+            resolves: Vec::new(),
         }
     }
 
