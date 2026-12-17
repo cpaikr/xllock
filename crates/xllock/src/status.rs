@@ -77,7 +77,13 @@ pub fn status(path: &Path) -> Result<Status, Error> {
     for state in [&before, &lock] {
         match state {
             LockState::Held { holder: Some(h) } => {
-                staged.retain(|p| p.parent().and_then(|d| d.file_name()).is_none_or(|run| run != h.run_id.as_str()));
+                // Its checkpoint copies sit in `<run id>-<n>` folders.
+                staged.retain(|p| {
+                    p.parent().and_then(|d| d.file_name()).and_then(|run| run.to_str()).is_none_or(|run| {
+                        run != h.run_id
+                            && !run.strip_prefix(h.run_id.as_str()).is_some_and(|rest| rest.starts_with('-'))
+                    })
+                });
             }
             LockState::Held { holder: None } => owner_unknown = true,
             LockState::Free => {}

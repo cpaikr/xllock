@@ -60,6 +60,8 @@ the resolved base. Never use `--base` to bypass an uncertain grouping.
    command lifetime. On `locked`, wait again while the task is active.
    Older versions require delayed status checks. Never ask someone using
    Explorer to pause. A finished session cannot be resumed by xllock.
+   A person editing through Explorer can publish versions without
+   closing, so a newer base during their turn is not a free lock.
 
    For a few cells, prepare nothing. For an edit that takes real effort,
    write it as a rerunnable script while waiting and test it on a scratch

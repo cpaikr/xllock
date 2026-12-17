@@ -7,7 +7,7 @@ use crate::activity::create_temporary;
 use crate::lock::HolderRecord;
 use crate::series::SeriesRef;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Editor {
     Explorer,
     Cli,

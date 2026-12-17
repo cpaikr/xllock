@@ -145,13 +145,19 @@ impl HolderFile {
     /// Writes the record whole: to a temporary file first, then renamed
     /// over any record a killed run left, so a reader never sees half of it.
     pub fn write(path: PathBuf, record: &HolderRecord) -> std::io::Result<Self> {
+        let file = Self { path };
+        file.rewrite(record)?;
+        Ok(file)
+    }
+
+    /// Replaces the record whole, for a holder whose base or output moved on.
+    pub fn rewrite(&self, record: &HolderRecord) -> std::io::Result<()> {
         let mut text = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
         text.push(b'\n');
-        let mut temporary = path.clone().into_os_string();
+        let mut temporary = self.path.clone().into_os_string();
         temporary.push(".tmp");
         std::fs::write(&temporary, text)?;
-        std::fs::rename(&temporary, &path)?;
-        Ok(Self { path })
+        std::fs::rename(&temporary, &self.path)
     }
 }
 

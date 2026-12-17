@@ -2,6 +2,7 @@ use super::*;
 use std::io::{BufRead as _, BufReader, Write as _};
 
 mod activity;
+mod checkpoint;
 mod indicator;
 mod series;
 

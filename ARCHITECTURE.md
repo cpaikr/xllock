@@ -1,7 +1,8 @@
 # Architecture
 
-**Status: 0.3.1 adds Explorer menu access keys. Explorer and the CLI
-share folder-local suffix decisions introduced in 0.3.0.**
+**Status: 0.3.2 adds [checkpoints](#checkpoints): F12 in an Explorer
+edit publishes a version without closing. Explorer and the CLI share
+folder-local suffix decisions introduced in 0.3.0.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
@@ -206,8 +207,8 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    EOF or cancel abandons the request, including during handoff. No stale
    file contents or deadlines decide ownership.
 3. Under the writer lock, repeat resolution, probes and ambiguity checks.
-   Send `event: edit` with absolute `base`, `staged`, `output` and base
-   `sha256`. Keep both locks from selection through publication. The
+   Send `event: edit` with absolute `base`, `staged`, `output`, base
+   `sha256` and `checkpoint`, the path for the first checkpoint copy. Keep both locks from selection through publication. The
    launcher copies to a new staging path, verifies the digest, then opens
    the copy. Double-click on an older version offers a choice before the
    copy unless the user already chose to wait. Read-only via double-click
@@ -259,6 +260,69 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    `path`. A lost launcher pipe releases the locks without publishing.
    A killed broker cannot stop a surviving Excel, whose normal working
    file is isolated from the series. Compare any surviving edits manually.
+
+### Checkpoints
+
+Since 0.3.2 the launcher passes `--checkpoints`, a hidden handshake that
+earlier CLIs reject before admission, and `Registration.CheckCli`
+requires `manual --checkpoints --help` to succeed. A new launcher
+therefore never talks to an older CLI. During a writable session:
+
+1. ExcelSession subscribes to workbook `BeforeSave` (dispid 1547). For
+   `SaveAsUI` true (F12, or the Save button on File > Save As) it only
+   sets `Cancel` and records a request. Excel waits for the handler, so
+   a prompt shown inside it left Excel showing an OLE wait warning. Excel
+   follows the cancel with `AfterSave(false)`, which the session ignores
+   instead of treating it as an uncertain save. Ctrl+S (`SaveAsUI` false)
+   is unchanged, and a save during a close is never cancelled. Read-only
+   sessions do not subscribe. Interception stops once the workbook was
+   saved elsewhere or the reservation is lost.
+2. On the next poll the launcher shows one prompt owned by Excel's window:
+   keep a version and continue, Excel's own Save As, or cancel. Excel
+   stays usable. F12 again brings the prompt forward; closing the
+   workbook dismisses it. Save As sets a bypass and opens
+   `Dialogs(xlDialogSaveAs).Show()`, whose own `BeforeSave` and cancel
+   `AfterSave(false)` pass through; a saved destination is handled as
+   any Save As. Excel rejecting either call (for example during cell
+   editing) only shows a warning; the edit and both locks continue.
+3. Keep a version: `Workbook.Save()` under the bypass, then compare the
+   working copy (read with read-write sharing while Excel holds it) to the
+   current base digest. Unchanged makes no version. Otherwise copy it to
+   the announced `checkpoint` path, verify the copy against the working
+   copy and send `checkpoint` on stdin. The working copy is never moved.
+   The launcher pumps messages while it waits for the reply, so Excel's
+   events are not blocked behind the publication.
+4. The CLI publishes that copy through the same code as the final
+   publication: base digest, protected members with unchanged timestamps,
+   unchanged membership, exclusive rename and a ledger line, whose run id
+   is `<run id>-<n>`. The output is named for the time of the checkpoint,
+   after every member, so checkpoints in one minute get increasing stamps.
+   Both locks stay held. On success the published version becomes the
+   base: its digest, the member list plus that version, the next output
+   name, the holder record and the indicator move on. The holder's
+   `staged` path stays the working copy, so wait notices keep matching.
+5. The reply is one `event: checkpoint` line with `published`, `output`
+   (file, path, sha256) or `error` (code, message, details), `warnings`,
+   and always the current `base`, `sha256`, `nextOutput` and the next
+   `checkpoint` path. A folder the CLI cannot make after a publication
+   does not end the edit; the launcher makes it before copying.
+   Each attempt uses a new `<run id>-<n>` staging
+   folder, so a copy is never replaced; `status` hides the active
+   holder's folders and lists refused copies afterwards.
+6. A refused checkpoint publishes nothing and moves nothing; the copy
+   stays in staging, the session and both locks continue, and a later
+   checkpoint may succeed when the cause was transient (an open member).
+   A changed base or a new member keeps refusing, and closing then fails
+   the same way, leaving the working copy. The launcher shows the reason
+   and the copy's path.
+7. Closing compares the working copy with the latest checkpoint. Unchanged
+   cancels silently; changed publishes as before. The final envelope lists
+   `checkpoints`. Losing the pipe abandons as before; published checkpoints
+   stay.
+
+Excel's title bar keeps the working copy's original name, because the
+file Excel holds is never renamed. Renaming the open workbook would need
+`SaveAs` to a new staged name and is not done.
 
 ## `xllock run`
 

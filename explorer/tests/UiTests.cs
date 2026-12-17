@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -104,8 +105,9 @@ internal sealed class UiTests : Launcher.IDesktop
         return next.Result;
     }
 
-    public string Open(string selection, string basis, string path, bool readOnly)
+    public string Open(string selection, string basis, string path, bool readOnly, Launcher.Checkpoints checkpoints = null)
     {
+        Check(readOnly == (checkpoints == null));
         if (mode == "group")
         {
             opens++;
@@ -144,6 +146,28 @@ internal sealed class UiTests : Launcher.IDesktop
             return separate;
         }
         if (mode == "wait") File.AppendAllText(path, "+User");
+        if (mode.StartsWith("checkpoint"))
+        {
+            // Excel saves in place and keeps the working copy open.
+            using (var excel = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            {
+                Action<string> save = text => {
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+                    excel.Seek(0, SeekOrigin.End);
+                    excel.Write(bytes, 0, bytes.Length);
+                    excel.Flush();
+                };
+                Check(checkpoints.Publish() == null);
+                save("+A");
+                string first = checkpoints.Publish();
+                Check(first != null && File.ReadAllText(Path.Combine(dir, first)) == "v2+A");
+                Check(checkpoints.Publish() == null);
+                save("+B");
+                string second = checkpoints.Publish();
+                Check(String.CompareOrdinal(second, first) > 0 && File.ReadAllText(Path.Combine(dir, second)) == "v2+A+B");
+            }
+            if (mode == "checkpointMore") File.AppendAllText(path, "+C");
+        }
         return path;
     }
 
@@ -222,8 +246,14 @@ internal sealed class UiTests : Launcher.IDesktop
         if (action == "saveAs") Check(File.ReadAllText(Path.Combine(dir, "separate.xlsm")) == "separate");
         Check(File.ReadAllText(latest) == "v2" && File.ReadAllText(selected) == "v1");
         var versions = Directory.GetFiles(dir,"가상_*.xlsm");
-        Check(versions.Length == (action == "wait" ? 3 : 2));
+        Check(versions.Length == (action == "wait" ? 3 : action == "checkpoint" ? 4 : action == "checkpointMore" ? 5 : 2));
         if (action == "wait") Check(versions.Any(p => File.ReadAllText(p) == "v2+User"));
+        if (action.StartsWith("checkpoint"))
+        {
+            // Close publishes only what changed after the last checkpoint.
+            Check(versions.Count(p => File.ReadAllText(p) == "v2+A+B+C") == (action == "checkpointMore" ? 1 : 0));
+            foreach (var p in versions.Where(p => File.ReadAllText(p).StartsWith("v2+"))) File.Delete(p);
+        }
     }
 
     void Explore(string path, Action duringView)
@@ -455,6 +485,19 @@ internal sealed class UiTests : Launcher.IDesktop
             string caption = Desktop.Description(turn, DateTimeOffset.Parse("2026-12-15T01:02:35Z"));
             Check(caption.Contains("예상 매출 수정") && caption.Contains("2분 4초"));
             using (var form = Desktop.Panel("대기",caption)) Check(form.Controls["detail"].Text.Contains(turn.holder.message));
+            using (var prompt = Desktop.SaveAsPanel())
+            {
+                prompt.PerformLayout();
+                Func<System.Windows.Forms.Control, IEnumerable<System.Windows.Forms.Control>> all = null;
+                all = c => c.Controls.Cast<System.Windows.Forms.Control>().SelectMany(x => new[] { x }.Concat(all(x)));
+                var buttons = all(prompt).OfType<System.Windows.Forms.Button>().ToArray();
+                Check(buttons.Select(b => b.Text).SequenceEqual(new[] { "새 버전으로 남기고 계속 편집", "다른 이름으로 저장", "취소" }));
+                Check(prompt.AcceptButton == buttons[0] && prompt.CancelButton == buttons[2] && prompt.TopMost);
+                // Captions and lines extend the dialog instead of wrapping or being cut.
+                foreach (var c in all(prompt).Where(c => c is System.Windows.Forms.Button || c is System.Windows.Forms.Label))
+                    Check(c.Width >= c.PreferredSize.Width && c.Height >= c.PreferredSize.Height &&
+                        prompt.RectangleToClient(c.RectangleToScreen(c.ClientRectangle)).Right <= prompt.ClientSize.Width);
+            }
             foreach (bool readOnly in new[] { true, false })
             {
                 test.mode = "normal";
@@ -484,7 +527,7 @@ internal sealed class UiTests : Launcher.IDesktop
             Check(!test.EnableEvents && test.AutomationSecurity == 3);
             test.ExploreRoutes();
             test.Routes();
-            foreach (var action in new[] { "noSave", "unavailable", "cancel", "read", "saveAs",
+            foreach (var action in new[] { "noSave", "unavailable", "cancel", "read", "saveAs", "checkpoint", "checkpointMore",
                     "current", "oldRead", "oldEdit", "oldCancel", "busyRead" })
                 test.Exercise(action);
             test.Explore(test.latest, () => test.Exercise("wait"));
