@@ -42,6 +42,38 @@ waits for xllock writers and Explorer requests. The timeout defaults to
 can still block a later `run`. Both `wait` and contended `run` show their
 labels and messages to the person editing. Registration order is informational.
 
+## Preparing while another session writes
+
+Reconcile once, after the wait, instead of following each version. One
+comparison of the version the edit was built from with the latest covers
+every version in between.
+
+- A prepared script locates cells by label or header where practical and
+  exits non-zero when an expected value or formula is missing. It prints
+  only pass or fail and key totals.
+- Keep an untouched scratch copy of the version it was built from. A save
+  under the same name would otherwise leave nothing to compare with.
+- Two large edits to the same area: let one session make both, or agree
+  the order with the person first.
+
+Compare with a tool that reads the latest version as a file, for example
+`xldif`; never open it in the person's Excel. Read the summary or the
+sheets the script touches first, and cell detail only where they overlap.
+
+- No overlap: rerun the script unchanged on the latest version.
+- Layout moved: adjust the script to the new positions.
+- Same inputs or logic changed: rethink the edit. Ask the person when the
+  intentions conflict.
+
+Changes to different cells can still conflict in meaning. After the edit,
+the script recalculates and runs the workbook's own checks. If it cannot
+recalculate, tell the person those checks did not run. Retest on a
+scratch copy of the latest version only when the script changed;
+otherwise go straight to `xllock run` with the script as the command. A
+failed check exits non-zero, so nothing is published. Pass both
+expectations for the version you compared, with the digest of the bytes
+you read. If the base moves again, compare again from that version.
+
 ## `run`
 
 ```text

@@ -61,11 +61,22 @@ the resolved base. Never use `--base` to bypass an uncertain grouping.
    Older versions require delayed status checks. Never ask someone using
    Explorer to pause. A finished session cannot be resumed by xllock.
 
-   A successful wait reserves no turn. Repeat status after waiting, discard
-   any stale plan and recheck even an unchanged filename. Once free,
-   read `result.base` and plan from its actual bytes. Keep its
-   `result.baseSha256` with the plan. If the digest is null or the file
-   changed during the read, repeat from status.
+   For a few cells, prepare nothing. For an edit that takes real effort,
+   write it as a rerunnable script while waiting and test it on a scratch
+   copy outside the series folder; that needs no lock. If the holder's
+   message says it restructures the same sheets, wait before writing it.
+   Do not follow intermediate versions: messages are intent, and unpublished
+   changes may never land.
+
+   A successful wait reserves no turn. Repeat status after waiting and
+   recheck even an unchanged filename. Once free, read `result.base` and
+   plan from its actual bytes. Keep its `result.baseSha256` with the plan.
+   If the digest is null or the file changed during the read, repeat from
+   status. A prepared script counts as a plan only after one comparison of
+   the version it was built from with that base, reconciled as in
+   [usage](references/usage.md#preparing-while-another-session-writes).
+   Never publish anything built from an older base the person did not
+   approve.
 2. Run the write:
 
    ```text
@@ -116,7 +127,7 @@ Exit 0 is success, 1 a failure with `error.code`, 2 an invalid invocation.
 | `error.code` | Do |
 | --- | --- |
 | `locked` | Check `details.holder.message` and return to step 1. Wait before replanning |
-| `base_moved` | Review `details.publications`, reread the actual latest bytes and replan only what remains. The filename can match when `details.bytesChanged` is true |
+| `base_moved` | Review `details.publications`, reread the actual latest bytes and replan only what remains. Compare a prepared script again from the version it was last reconciled with. The filename can match when `details.bytesChanged` is true |
 | `open_elsewhere` | Finish other work, then ask the person once to save and close the files in `details.open`; never edit their open workbook |
 | `series_ambiguous` | Follow [Confirm the workbook group](#confirm-the-workbook-group) before planning |
 | `series_changed` | Check the updated rule and candidate names, then repeat status and replan |
