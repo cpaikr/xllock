@@ -31,7 +31,23 @@ internal sealed class Launcher : IDisposable
         public string @base { get; set; }
         public string staged { get; set; }
         public string sha256 { get; set; }
+        // Where the next checkpoint copy goes. Changes after each request.
+        public string checkpoint { get; set; }
     }
+
+    sealed class CheckpointReply
+    {
+        public string @event { get; set; }
+        public bool published { get; set; }
+        public Output output { get; set; }
+        public Failure error { get; set; }
+        public Failure[] warnings { get; set; }
+        public string @base { get; set; }
+        public string sha256 { get; set; }
+        public string checkpoint { get; set; }
+    }
+
+    sealed class Output { public string file { get; set; } }
 
     sealed class Failure
     {
@@ -69,7 +85,8 @@ internal sealed class Launcher : IDisposable
         string Older(string selected, string latest);
         Series.Choice Group(string selected, Series group);
         void Ordinary(string path);
-        string Open(string selected, string basis, string path, bool readOnly);
+        // checkpoints is null for read-only opens.
+        string Open(string selected, string basis, string path, bool readOnly, Checkpoints checkpoints = null);
         void SavedAs();
         void Warn(string text);
     }
@@ -84,7 +101,7 @@ internal sealed class Launcher : IDisposable
         if (dir == null) dir = AppDomain.CurrentDomain.BaseDirectory;
         cliDirectory = dir;
         broker = Process.Start(new ProcessStartInfo(Path.Combine(dir, "xllock.exe"),
-            "manual --require-series-rules --series \"" + path + "\"") {
+            "manual --require-series-rules --checkpoints --series \"" + path + "\"") {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
@@ -123,14 +140,86 @@ internal sealed class Launcher : IDisposable
                     throw new IOException("같은 폴더에 날짜와 시간이 붙은 버전이 필요합니다.\n예: Lead_261210_1600.xlsx (.xlsx, .xlsm, .xlsb)");
                 case "open_elsewhere": throw new IOException("다른 프로그램이 파일을 사용 중입니다. 닫은 후 다시 시도하세요.");
                 case "base_modified":
-                case "publish_failed": throw new IOException("다른 편집이나 파일 상태를 확인해야 하므로 새 버전을 게시하지 않았습니다. 작업 사본을 최신본과 비교하세요.\n" + reply.error.message);
+                case "publish_failed": throw new IOException(Refusal(reply.error) + "작업 사본을 최신본과 비교하세요.");
                 default: throw new IOException("xllock을 확인하세요. 실행기와 호환되는 버전이 필요합니다.\n" + reply.error.message);
             }
         }
-        foreach (Failure warning in reply.warnings)
+        WarnAbout(reply.warnings, ui);
+        return reply.result;
+    }
+
+    static string Refusal(Failure error)
+    {
+        if (error.code == "base_modified" || error.code == "publish_failed")
+            return "다른 편집이나 파일 상태를 확인해야 하므로 새 버전을 게시하지 않았습니다.\n" + error.message + "\n";
+        return "xllock을 확인하세요. 실행기와 호환되는 버전이 필요합니다.\n" + error.message + "\n";
+    }
+
+    static void WarnAbout(Failure[] warnings, IDesktop ui)
+    {
+        if (warnings == null) return;
+        foreach (Failure warning in warnings)
             if (warning.code == "ledger_not_written" || warning.code == "newer_version_exists")
                 ui.Warn("저장 결과를 확인하세요.\n" + warning.message);
-        return reply.result;
+    }
+
+    // Publishes the saved working copy as the next version while Excel keeps
+    // it open. The CLI holds both locks throughout and runs the same checks
+    // as on close. Only the UI thread calls this, between Excel events.
+    internal sealed class Checkpoints
+    {
+        readonly Launcher launcher;
+        readonly Turn turn;
+        readonly IDesktop ui;
+
+        internal Checkpoints(Launcher launcher, Turn turn, IDesktop ui)
+        {
+            this.launcher = launcher;
+            this.turn = turn;
+            this.ui = ui;
+        }
+
+        // After Excel saved the working copy: the published file name, or
+        // null when nothing changed since the base. A refusal throws and
+        // leaves the copy for comparison; editing can continue.
+        internal string Publish()
+        {
+            if (Unchanged(turn, FileShare.ReadWrite)) return null;
+            string copy = turn.checkpoint;
+            // The CLI makes the folder; recreate one it could not make.
+            Directory.CreateDirectory(Path.GetDirectoryName(copy));
+            // Excel keeps the working copy open with read sharing for others.
+            File.Copy(turn.staged, copy, false);
+            if (!String.Equals(Digest(copy, FileShare.Read), Digest(turn.staged, FileShare.ReadWrite), StringComparison.Ordinal))
+            {
+                File.Delete(copy); // our own unpublished copy of a save still in progress
+                throw new IOException("복사하는 동안 작업 사본이 다시 저장됐습니다. 잠시 후 다시 시도하세요.");
+            }
+            var broker = launcher.broker;
+            string line;
+            try
+            {
+                broker.StandardInput.WriteLine("checkpoint");
+                // Keep Excel's events flowing while the CLI hashes and moves:
+                // a blocked STA would leave Excel showing an OLE wait.
+                var reading = broker.StandardError.ReadLineAsync();
+                while (!reading.Wait(50)) System.Windows.Forms.Application.DoEvents();
+                line = reading.GetAwaiter().GetResult();
+            }
+            catch (IOException) { line = null; }
+            if (line == null)
+                throw new IOException("편집 예약이 끊겨 새 버전을 남기지 못했습니다. 작업 사본을 저장하고 닫은 뒤 최신본과 비교하세요.\n남긴 사본 위치\n" + copy);
+            var reply = launcher.json.Deserialize<CheckpointReply>(line);
+            if (reply == null || reply.@event != "checkpoint" || reply.checkpoint == null || reply.sha256 == null)
+                throw new IOException("호환되지 않는 xllock 응답입니다.");
+            turn.@base = reply.@base;
+            turn.sha256 = reply.sha256;
+            turn.checkpoint = reply.checkpoint;
+            WarnAbout(reply.warnings, ui);
+            if (reply.error != null)
+                throw new IOException(Refusal(reply.error) + "편집은 계속할 수 있습니다. 남긴 사본 위치\n" + copy);
+            return reply.published && reply.output != null ? reply.output.file : null;
+        }
     }
 
     internal void Run(string selected, IDesktop ui, bool open = false, bool regrouped = false)
@@ -174,7 +263,8 @@ internal sealed class Launcher : IDisposable
         {
             if (!Unchanged(turn)) throw new IOException("복사하는 동안 최신본이 바뀌었습니다. 다시 시도하세요.");
             if (broker.HasExited) throw new IOException("편집 예약이 해제됐습니다. 다시 시도하세요.");
-            string lastPath = ui.Open(selected, turn.@base, turn.staged, false);
+            var checkpoints = turn.checkpoint == null ? null : new Checkpoints(this, turn, ui);
+            string lastPath = ui.Open(selected, turn.@base, turn.staged, false, checkpoints);
             if (!String.Equals(lastPath, turn.staged, StringComparison.OrdinalIgnoreCase))
             {
                 DisposeRequest();
@@ -210,12 +300,17 @@ internal sealed class Launcher : IDisposable
         response.GetAwaiter().GetResult();
     }
 
-    static bool Unchanged(Turn turn)
+    // Compared with the latest checkpoint once one was published.
+    static bool Unchanged(Turn turn, FileShare share = FileShare.None)
+    {
+        return String.Equals(Digest(turn.staged, share), turn.sha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string Digest(string path, FileShare share)
     {
         using (var hash = SHA256.Create())
-        using (var input = File.Open(turn.staged, FileMode.Open, FileAccess.Read, FileShare.None))
-            return String.Equals(BitConverter.ToString(hash.ComputeHash(input)).Replace("-", ""),
-                turn.sha256, StringComparison.OrdinalIgnoreCase);
+        using (var input = File.Open(path, FileMode.Open, FileAccess.Read, share))
+            return BitConverter.ToString(hash.ComputeHash(input)).Replace("-", "");
     }
 
     internal enum Route { Edit, Open, Explore, Activity }

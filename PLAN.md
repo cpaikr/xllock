@@ -851,6 +851,76 @@ Track certification and publication in the [release runs](https://github.com/cpa
 for [PR #13](https://github.com/cpaikr/xllock/pull/13) under the
 [release runbook](docs/release.md).
 
+### Checkpoints from F12 (unreleased)
+
+On 2026-12-17 the owner approved keeping a version without closing:
+F12 / Save As offers to publish the current state as the next version and
+keep editing in the same window with both locks held. Rejected: a version
+on every Ctrl+S (floods the folder), automatic close and reopen (loses
+undo and position), and copying into the series folder without the CLI
+(the membership check then refuses the final publication). No add-in,
+macro or keyboard hook; the launcher uses the workbook `BeforeSave`
+event. Design and protocol: [checkpoints](ARCHITECTURE.md#checkpoints).
+
+Chosen where the brief was silent:
+
+- **Save, then copy**, not `SaveCopyAs`: the version is byte-identical to
+  the working copy, so the digest checks see "nothing saved since".
+- **The CLI names the copy path** (`<run id>-<n>` staging folders) and the
+  launcher only reports `checkpoint`, so stdin stays one word per line and
+  a copy is never replaced.
+- **A refused checkpoint keeps the session**: nothing published, copy
+  kept, base unchanged, locks held. Closing later runs the same checks.
+- **Members after a checkpoint** are the old list plus the published
+  version, not a fresh listing, so a version that appeared from elsewhere
+  keeps blocking publication as it would have before.
+- **Compatibility** uses a hidden `--checkpoints` flag that older CLIs
+  reject, also checked by `Registration.CheckCli`. The installed 0.3.1
+  CLI exits 2 for `manual --checkpoints --help`.
+- **Title bar wart accepted**: Excel keeps showing the working copy's
+  original name.
+
+Observed in real Excel on 2026-12-17 (Microsoft 365 desktop, a new COM
+instance on an invented workbook, throwaway probe in `.tmp/probe/`):
+
+- `BeforeSave` arrives through `ComEventsHelper.Combine`. F12 and the Save
+  button on the File > Save As page give `SaveAsUI` true; opening that page
+  fires nothing; Ctrl+S gives false. Cancelling is followed at once by
+  `AfterSave(false)`.
+- A prompt shown inside the handler did not take focus and Excel showed an
+  OLE wait warning to the owner. Prompting on the next poll instead, owned
+  by Excel's window: no warning with the prompt open 88 s or Excel's Save
+  As dialog open 78 s; the prompt took keyboard focus 5 of 5 times; Excel
+  stayed editable, F12 again was cancelled without a second prompt, and
+  closing the workbook dismissed the prompt.
+- `Save()` from the launcher took 52 ms and fired `BeforeSave(false)`.
+  With the workbook open, a read with read sharing failed, read-write
+  sharing and `File.Copy` worked, and the copy matched the working copy.
+- `Dialogs(5).Show()` fires `BeforeSave(SaveAsUI=true)` at once; cancel
+  gave `AfterSave(false)` and `False`, saving gave `AfterSave(true)`,
+  `True` and a changed `FullName`.
+- After `Quit()` with no workbooks, the probe's Excel processes stayed
+  alive without windows for a while (Kutools loads even in COM instances).
+
+Checks: `cargo fmt --check`, clippy, `cargo test` (5 new protocol tests:
+checkpoint then close with and without changes, several in one minute, a
+competing writer kept out, refusals, lost pipe), the offline Explorer
+build, bootstrap, registration and UI tests (fake Excel checkpoints).
+An independent review found that Excel rejecting the Save As dialog
+ended the edit session (and with it both locks) while Excel stayed open,
+and that a staging folder failure after a published checkpoint did the
+same without a reply. Both now warn and continue. The launcher also
+pumps messages while waiting for the CLI, and never cancels a save that
+Excel's close prompt requests. With four `--help` launches of the staged
+CLI, `Bootstrap`'s `File.Replace` of that CLI failed with a sharing
+violation in 3 of 5 runs (0 of 8 for the base commit). `CheckCli` now
+checks `manual --checkpoints` in place of `manual`, keeping three
+launches; 5 of 5 then passed. The cause of the lingering handle is not
+established.
+**Pending:** the end-to-end pass with the built launcher in real Excel,
+to be done by the owner by hand. Two attempts driven by screen control
+were stopped; screen control is not used for it again.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file

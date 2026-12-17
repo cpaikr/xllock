@@ -12,12 +12,15 @@ internal sealed class ExcelSession : IDisposable
     readonly Process process;
     readonly object books;
     readonly object book;
+    readonly object application;
+    readonly string original;
     int absent;
     readonly CloseState close = new CloseState();
     int disconnected;
     // Excel WorkbookEvents, as declared by the Excel type library.
     static readonly Guid Events = new Guid("00024412-0000-0000-c000-000000000046");
     delegate void BeforeClose(ref bool cancel);
+    delegate void BeforeSave(bool saveAsUI, ref bool cancel);
 
     internal sealed class CloseState
     {
@@ -43,17 +46,77 @@ internal sealed class ExcelSession : IDisposable
 
     void AfterSave(bool success)
     {
+        // Excel reports a save cancelled in BeforeSave, by us or the person in
+        // the dialog we opened, as a failed save of unchanged bytes.
+        if (!success && (cancelled || bypass)) { cancelled = false; return; }
+        cancelled = false;
         // Save As can be followed by Close before the next timer tick.
         if (!success) { close.UncertainSave = true; return; }
         try { LastPath = (string)((dynamic)book).FullName; }
         catch (COMException) { close.UncertainSave = true; }
     }
+
+    // Only cancel and record here. Excel waits for this handler, so any
+    // prompt shown inside it leaves Excel showing an OLE wait warning.
+    void OnBeforeSave(bool saveAsUI, ref bool cancel)
+    {
+        // A save requested by the close prompt must never be cancelled.
+        if (!saveAsUI || bypass || close.Closing || !Intercepting) return;
+        cancel = cancelled = true;
+        SaveAsRequested = true;
+    }
+
+    bool bypass;
+    bool cancelled;
+    bool intercept;
+
+    // F12 and File > Save As become a request for the launcher's prompt
+    // while the workbook is still the working copy this session publishes.
+    internal bool Intercepting
+    {
+        get { return intercept && String.Equals(LastPath, original, StringComparison.OrdinalIgnoreCase); }
+        set { intercept = value; }
+    }
+
+    internal bool SaveAsRequested { get; set; }
+
+    // Excel's own Save As dialog for the person's choice, without another
+    // prompt. AfterSave then records a changed destination as before.
+    internal void SaveAs()
+    {
+        bypass = true;
+        try
+        {
+            ((dynamic)book).Activate();
+            ((dynamic)application).Dialogs[5].Show(); // xlDialogSaveAs
+        }
+        finally { bypass = false; }
+    }
+
+    // Saves the working copy in place for a checkpoint.
+    internal void Save()
+    {
+        bypass = true;
+        try { ((dynamic)book).Save(); }
+        finally { bypass = false; }
+        if (!(bool)((dynamic)book).Saved) throw new IOException("Excel이 작업 사본을 저장하지 못했습니다.");
+    }
+
+    // Whether the workbook is still open, for prompts shown between polls.
+    internal bool Present()
+    {
+        try { return !process.HasExited && Find(books, book) != null; }
+        catch (COMException) { return true; }
+    }
+
+    internal IntPtr Window { get; private set; }
     internal string LastPath { get; private set; }
     internal bool PersonalUnavailable { get; private set; }
 
-    internal ExcelSession(string path, bool readOnly)
+    internal ExcelSession(string path, bool readOnly, bool intercept = false)
     {
-        LastPath = path;
+        LastPath = original = path;
+        this.intercept = intercept && !readOnly;
         // Never attach via GetActiveObject, shell association or DDE.
         // Reject a pre-existing/visible instance before changing any setting.
         var known = new HashSet<int>();
@@ -75,6 +138,8 @@ internal sealed class ExcelSession : IDisposable
                 if (pid == 0 || known.Contains(pid) || app.Visible || app.UserControl)
                     throw new InvalidOperationException("별도의 Excel 창을 만들 수 없습니다.");
                 process = Process.GetProcessById(pid);
+                application = app;
+                Window = new IntPtr((int)app.Hwnd);
                 step = "열린 통합 문서 확인";
                 books = app.Workbooks;
                 if (((dynamic)books).Count != 0)
@@ -89,6 +154,7 @@ internal sealed class ExcelSession : IDisposable
                 step = "저장 및 닫기 이벤트 연결";
                 ComEventsHelper.Combine(book, Events, 1546, new BeforeClose(OnClose));
                 ComEventsHelper.Combine(book, Events, 2900, new Action<bool>(AfterSave));
+                if (this.intercept) ComEventsHelper.Combine(book, Events, 1547, new BeforeSave(OnBeforeSave));
                 step = "Excel 창 표시";
                 app.Visible = true;
             }

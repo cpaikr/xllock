@@ -161,6 +161,25 @@ before moving or deleting the launcher.
    It becomes the next base only if it is the newest eligible series member.
    Never overwrite an existing version. Use Ctrl+S for normal handoff.
 
+To keep a version **without closing**, press **F12** (or File > Save As >
+Save) in the editing window. Instead of Excel's dialog, xllock asks:
+
+- **새 버전으로 남기고 계속 편집** saves the working copy, publishes it as the
+  next timestamped version after the usual checks and shows a short notice
+  with its name. Keep editing in the same window; undo and your position
+  stay. Your turn is kept throughout, so no agent writes in between.
+  With nothing changed since the last version, no version is made.
+- **다른 이름으로 저장** opens Excel's own Save As dialog, as before.
+- **취소** does nothing.
+
+Closing later publishes a final version only if you saved changes after
+the last kept version. Excel's title bar keeps the working name it opened
+with; the notice and the folder show the real version names. If xllock
+refuses to keep a version (for example, a version was changed outside
+xllock or another program has one open), nothing is published, the copy
+it tried stays in `.xllock/staging/` and you can keep editing. Ctrl+S is
+unchanged. Read-only views do not intercept Save As.
+
 Since Explorer **0.2.5**, a normal save and close finishes
 silently. Closing after Save As shows a three-second notice in the lower
 right without taking focus. Warnings and errors still require acknowledgment.

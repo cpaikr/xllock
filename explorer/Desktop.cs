@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -203,7 +204,7 @@ internal sealed class Desktop : Launcher.IDesktop
         return choice;
     }
 
-    public string Open(string selected, string basis, string path, bool readOnly)
+    public string Open(string selected, string basis, string path, bool readOnly, Launcher.Checkpoints checkpoints = null)
     {
         string heading = readOnly ? "읽기 전용으로 엽니다" : "최신본의 작업 사본을 엽니다";
         string names = "선택한 파일   " + Path.GetFileName(selected);
@@ -216,11 +217,12 @@ internal sealed class Desktop : Launcher.IDesktop
             dialog.Controls.Add(new Label {
                 Bounds = new Rectangle(22,164,442,55),
                 Text = readOnly ? "편집 순서를 예약하지 않습니다.\n새 버전이 생겨도 이 창에는 반영되지 않습니다." :
-                    "Ctrl+S로 저장한 뒤 통합 문서를 닫으면 새 버전이 됩니다.\n다른 이름으로 저장한 파일은 별도로 관리하세요."
+                    checkpoints == null ? "Ctrl+S로 저장한 뒤 통합 문서를 닫으면 새 버전이 됩니다.\n다른 이름으로 저장한 파일은 별도로 관리하세요." :
+                    "Ctrl+S로 저장한 뒤 통합 문서를 닫으면 새 버전이 됩니다.\nF12(다른 이름으로 저장)로 닫지 않고 버전을 남길 수 있습니다."
             });
             dialog.Show();
             dialog.Refresh();
-            using (var excel = new ExcelSession(path, readOnly))
+            using (var excel = new ExcelSession(path, readOnly, checkpoints != null))
             using (var timer = new Timer { Interval = 600 })
             using (var notices = readOnly || !Registration.NoticesEnabled() ? null : new WaitNotices(directory, selected, path))
             {
@@ -240,10 +242,15 @@ internal sealed class Desktop : Launcher.IDesktop
                     if (!readOnly && !lost && !reserved())
                     {
                         lost = true;
+                        excel.Intercepting = false;
                         if (notices != null) notices.Dispose();
                         Warn("편집 예약이 끊겨 자동 게시가 중단됐습니다. 작업 사본을 저장하고 닫은 뒤 최신본과 비교하세요.\n" + path);
                     }
-                    try { closed = excel.Closed(); }
+                    try
+                    {
+                        if (excel.SaveAsRequested && !lost) SaveAsChoice(excel, checkpoints);
+                        closed = excel.Closed();
+                    }
                     catch (Exception e) { failure = e; }
                     if (closed || failure != null) { dialog.Close(); Application.ExitThread(); }
                     else
@@ -259,6 +266,104 @@ internal sealed class Desktop : Launcher.IDesktop
                 return excel.LastPath;
             }
         }
+    }
+
+    internal enum SaveAsAnswer { Cancel, Checkpoint, SaveAs }
+
+    // Runs on a poll after Excel's BeforeSave was cancelled, never inside it.
+    // Excel stays usable meanwhile. Only one prompt exists at a time: F12
+    // again just brings it forward, and closing the workbook dismisses it.
+    void SaveAsChoice(ExcelSession excel, Launcher.Checkpoints checkpoints)
+    {
+        excel.SaveAsRequested = false;
+        SaveAsAnswer answer;
+        using (var dialog = SaveAsPanel())
+        using (var watch = new Timer { Interval = 300 })
+        {
+            watch.Tick += delegate {
+                if (!excel.Present()) dialog.Close();
+                else if (excel.SaveAsRequested) { excel.SaveAsRequested = false; Forward(dialog); }
+            };
+            dialog.Shown += delegate { Forward(dialog); watch.Start(); };
+            var result = dialog.ShowDialog(new Owner(excel.Window));
+            answer = result == DialogResult.Yes ? SaveAsAnswer.Checkpoint :
+                result == DialogResult.No ? SaveAsAnswer.SaveAs : SaveAsAnswer.Cancel;
+        }
+        excel.SaveAsRequested = false;
+        if (answer == SaveAsAnswer.Cancel || !excel.Present()) return;
+        if (answer == SaveAsAnswer.SaveAs)
+        {
+            // Excel rejects calls while a cell is being edited. The edit
+            // and both locks must outlive a refused dialog.
+            try { excel.SaveAs(); }
+            catch (COMException) { Warn("Excel이 지금 대화 상자를 열 수 없습니다.\n셀 편집을 마친 뒤 F12를 다시 누르세요."); }
+            return;
+        }
+        string published;
+        try
+        {
+            excel.Save();
+            published = checkpoints.Publish();
+        }
+        catch (COMException)
+        {
+            Warn("Excel이 지금 저장할 수 없어 새 버전을 남기지 않았습니다.\n셀 편집이나 열린 창을 마친 뒤 다시 시도하세요.");
+            return;
+        }
+        catch (Exception e)
+        {
+            // Never end the edit over a checkpoint: the working copy is intact.
+            Warn(e.Message);
+            return;
+        }
+        Show(new Notice(published == null ?
+            "마지막 버전 이후 바뀐 내용이 없어\n새 버전을 만들지 않았습니다." :
+            "새 버전으로 남겼습니다. 계속 편집하세요.\n" + published));
+    }
+
+    internal static Form SaveAsPanel()
+    {
+        var dialog = Panel("새 버전으로 남길까요?",
+            "지금 내용을 저장해 다음 버전으로 등록하고, 이 창에서 계속 편집합니다.\n" +
+            "다른 이름으로 저장하면 이 편집은 새 버전으로 등록되지 않습니다.");
+        dialog.Text = "xllock - 다른 이름으로 저장";
+        dialog.ControlBox = true;
+        dialog.MinimizeBox = false;
+        dialog.TopMost = true;
+        dialog.ShowInTaskbar = true;
+        var keep = ActionButton(dialog, "새 버전으로 남기고 계속 편집", 22, 214);
+        keep.DialogResult = DialogResult.Yes;
+        ActionButton(dialog, "다른 이름으로 저장", 244, 136).DialogResult = DialogResult.No;
+        var cancel = ActionButton(dialog, "취소", 390, 74);
+        cancel.DialogResult = DialogResult.Cancel;
+        dialog.AcceptButton = keep;
+        dialog.CancelButton = cancel;
+        dialog.ActiveControl = keep;
+        return dialog;
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr window);
+
+    // Excel was the foreground window when the person pressed F12, and the
+    // prompt is owned by Excel's window, so Windows lets it take focus.
+    static void Forward(Form dialog)
+    {
+        SetForegroundWindow(dialog.Handle);
+        dialog.Activate();
+    }
+
+    static void Show(Notice notice)
+    {
+        // Not modal: it closes and disposes itself while editing continues.
+        notice.Show();
+    }
+
+    sealed class Owner : IWin32Window
+    {
+        readonly IntPtr handle;
+        internal Owner(IntPtr handle) { this.handle = handle; }
+        public IntPtr Handle { get { return handle; } }
     }
 
     internal sealed class Notice : Form

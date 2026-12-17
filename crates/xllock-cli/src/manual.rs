@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use xllock::Error;
-use xllock::run::{ChildEnd, Manual};
+use xllock::run::{ChildEnd, Manual, Prepared, Publication};
 
 use crate::commands::{Output, failure, run_json};
-use crate::envelope::Failure;
+use crate::envelope::{Failure, Warning};
 
 fn event(value: &Value) -> Result<(), Failure> {
     writeln!(std::io::stderr().lock(), "{value}")
@@ -88,14 +88,68 @@ pub fn run(path: &Path) -> Result<Output, Failure> {
             }
         }
     };
-    let started = Instant::now();
+    edit(prepared, &rx)
+}
+
+/// The edit turn: the launcher reports `checkpoint` any number of times,
+/// then `closed`. Both locks stay held from the `edit` event until this
+/// returns, so no other writer starts between a checkpoint and further
+/// editing. Anything else, including EOF, abandons without publishing
+/// more; checkpoints already published stay.
+fn edit(mut prepared: Prepared, rx: &mpsc::Receiver<String>) -> Result<Output, Failure> {
+    let mut started = Instant::now();
+    let mut published = Vec::new();
+    let next = prepared.prepare_checkpoint().map_err(|e| failure(&e))?;
     event(&json!({
         "event":"edit", "base":prepared.base_path(), "sha256":prepared.base_digest(),
-        "staged":prepared.staged_path(), "output":prepared.output_path()
+        "staged":prepared.staged_path(), "output":prepared.output_path(), "checkpoint":next
     }))?;
-    if rx.recv().as_deref() != Ok("closed") {
-        return Ok(cancelled());
+    loop {
+        match rx.recv().as_deref() {
+            Ok("closed") => break,
+            Ok("checkpoint") => {
+                let since = started.elapsed();
+                let mut reply = match prepared.checkpoint(since) {
+                    Ok(done) => {
+                        let output = match done.publication {
+                            Publication::Published { digest } => {
+                                published.push(json!(prepared.base_path()));
+                                started = Instant::now();
+                                json!({"file": prepared.record().base, "path": prepared.base_path(), "sha256": digest})
+                            }
+                            Publication::NoOutput => Value::Null,
+                        };
+                        let warnings: Vec<Warning> = done.notices.into_iter().map(Warning::from).collect();
+                        json!({"event":"checkpoint", "published": !output.is_null(), "output": output, "warnings": warnings})
+                    }
+                    Err(e) => {
+                        let f = failure(&e);
+                        json!({"event":"checkpoint", "published": false,
+                               "error": {"code": f.code, "message": f.message, "details": f.details}})
+                    }
+                };
+                // The base, its digest and the next copy's path, whether or
+                // not this checkpoint moved them.
+                reply["base"] = json!(prepared.base_path());
+                reply["sha256"] = json!(prepared.base_digest());
+                reply["nextOutput"] = json!(prepared.output_path());
+                // A folder that cannot be made now must not end the edit
+                // after a publication; the launcher makes it before copying.
+                reply["checkpoint"] =
+                    json!(prepared.prepare_checkpoint().unwrap_or_else(|_| prepared.checkpoint_path()));
+                event(&reply)?;
+            }
+            _ => return Ok(cancelled_after(&published)),
+        }
     }
     let end = ChildEnd { exit: Ok(0), child: started.elapsed(), still_running: vec![] };
-    prepared.finish(end).map(run_json).map_err(|e| failure(&e))
+    let mut output = prepared.finish(end).map(run_json).map_err(|e| failure(&e))?;
+    output.result["checkpoints"] = json!(published);
+    Ok(output)
+}
+
+fn cancelled_after(published: &[Value]) -> Output {
+    let mut output = cancelled();
+    output.result["checkpoints"] = json!(published);
+    output
 }

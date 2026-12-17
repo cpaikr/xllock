@@ -168,6 +168,10 @@ pub struct ManualArgs {
     /// Launcher handshake. Earlier CLIs reject this flag before admission.
     #[arg(long, hide = true)]
     pub require_series_rules: bool,
+    /// Launcher handshake for the `checkpoint` request. Earlier CLIs
+    /// reject this flag before admission.
+    #[arg(long, hide = true)]
+    pub checkpoints: bool,
 }
 
 #[derive(Debug, Subcommand)]

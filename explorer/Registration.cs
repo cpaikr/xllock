@@ -266,7 +266,8 @@ internal static class Registration
 
     internal static void CheckCli(string directory)
     {
-        CheckCommand(directory, "manual");
+        // Earlier CLIs reject the checkpoint handshake before printing help.
+        CheckCommand(directory, "manual --checkpoints");
         CheckCommand(directory, "activity");
         CheckCommand(directory, "series split");
     }
@@ -285,7 +286,7 @@ internal static class Registration
                 if (process.WaitForExit(10000) && process.ExitCode == 0 && help.Result.Contains("--series")) return;
             }
         }
-        throw new InvalidOperationException("편집과 작업 현황, 버전 그룹 설정을 지원하는 xllock.exe를 실행기와 같은 폴더에 두세요.");
+        throw new InvalidOperationException("편집과 작업 현황, 버전 그룹 설정, 편집 중 버전 남기기를 지원하는 xllock.exe를 실행기와 같은 폴더에 두세요.");
     }
 
     [DllImport("shell32.dll")]

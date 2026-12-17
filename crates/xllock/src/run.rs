@@ -61,6 +61,9 @@ pub struct Prepared {
     started: Instant,
     waited: Duration,
     notices: Vec<Notice>,
+    editor: Editor,
+    /// Checkpoints attempted so far; names the next checkpoint's folder.
+    checkpoints: u32,
     // Both signs of activity go before the lock is released.
     indicator: Option<File>,
     holder_file: HolderFile,
@@ -334,10 +337,21 @@ fn prepare(
         started,
         waited,
         notices,
+        editor,
+        checkpoints: 0,
         indicator,
         holder_file,
         lock,
     })
+}
+
+/// The stamp for a version saved now: the current minute, or the minute
+/// after the newest member when that is not earlier.
+fn next_stamp(newest: Stamp) -> Option<Stamp> {
+    match Stamp::from_civil(jiff::Zoned::now().datetime()) {
+        Some(now) => Stamp::next_after(newest, now),
+        None => newest.next_minute(),
+    }
 }
 
 // A concurrent status hash can briefly share a member. Retry only
@@ -407,9 +421,129 @@ impl Prepared {
     /// append to the ledger and release the lock. A staged output that is
     /// not published stays where it is.
     pub fn finish(self, child: ChildEnd) -> Result<Finished, Error> {
+        let staged = self.record.staged.clone();
+        let run_id = self.record.run_id.clone();
+        let attempt = self.publish(&staged, &run_id, child);
+        if let Some(pending) = self.pending_checkpoint_dir() {
+            let _ = std::fs::remove_dir(pending); // only when the launcher left it empty
+        }
+        let notices = self.notices_for(&attempt);
+        let Self { series, record, base_digest, waited, notices: mut kept, indicator, holder_file, lock, .. } = self;
+        drop(indicator);
+        drop(holder_file);
+        drop(lock);
+        let publication = attempt.result?;
+        kept.extend(notices);
+        Ok(Finished { series, record, base_digest, publication, waited, notices: kept })
+    }
+
+    /// Where the launcher copies the saved working copy before asking for
+    /// the next checkpoint: a fresh folder beside the run's own, so a copy
+    /// that is not published is never replaced and `status` lists it.
+    pub fn checkpoint_path(&self) -> PathBuf {
+        let name = self.record.staged.file_name().expect("the staged output has a file name");
+        self.series.staging_dir().join(self.checkpoint_run_id()).join(name)
+    }
+
+    fn checkpoint_run_id(&self) -> String {
+        format!("{}-{}", self.record.run_id, self.checkpoints + 1)
+    }
+
+    fn pending_checkpoint_dir(&self) -> Option<PathBuf> {
+        self.checkpoint_path().parent().map(Path::to_path_buf)
+    }
+
+    /// Creates the folder [`Self::checkpoint_path`] names.
+    pub fn prepare_checkpoint(&self) -> Result<PathBuf, Error> {
+        let path = self.checkpoint_path();
+        let dir = path.parent().expect("inside its checkpoint folder");
+        match std::fs::create_dir(dir) {
+            Ok(()) => Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(path),
+            Err(e) => Err(Error::io("create", dir)(e)),
+        }
+    }
+
+    /// Publishes the copy at [`Self::checkpoint_path`] as the next version
+    /// with the same checks and ledger line as [`Self::finish`], keeping
+    /// both locks. On success the published version becomes the base of
+    /// the continuing edit: its digest, the member list, the next output
+    /// name, the holder record and the indicator all move on. A copy equal
+    /// to the base publishes nothing. A refused copy stays in staging and
+    /// the base does not move. Either way the next checkpoint uses a new
+    /// folder.
+    pub fn checkpoint(&mut self, since: Duration) -> Result<Checkpointed, Error> {
+        let copy = self.checkpoint_path();
+        let run_id = self.checkpoint_run_id();
+        self.checkpoints += 1;
+        // Name the version for when it was saved, after every member.
+        let newest = self.members.last().expect("a series has members");
+        let next = next_stamp(newest.stamp)
+            .ok_or_else(|| Error::NoSeries { path: self.base_path(), reason: NoSeriesReason::NoLaterStamp })?;
+        let base = self.members.iter().find(|m| m.file == self.record.base).unwrap_or(newest);
+        self.retarget(base.with_stamp(next));
+        let child = ChildEnd { exit: Ok(0), child: since, still_running: vec![] };
+        let attempt = self.publish(&copy, &run_id, child);
+        let notices = self.notices_for(&attempt);
+        let publication = attempt.result?;
+        if let Publication::Published { digest } = publication {
+            self.rebase(digest);
+        }
+        Ok(Checkpointed { publication, notices })
+    }
+
+    /// Moves the base to the version just published. Keep the members as
+    /// they were plus that version: one that appeared from elsewhere still
+    /// blocks the next publication, as it would have blocked this one.
+    /// Never fails after a publication: anything it cannot establish makes
+    /// the next publication fail closed instead.
+    fn rebase(&mut self, digest: Digest) {
+        let published = self.record.output.clone();
+        let version = Version::parse(&published).expect("the output name is a stamped member name");
+        // A failed stat stores a time no save produces, so the next
+        // publication refuses instead of trusting this version unchecked.
+        let modified = self
+            .series
+            .dir()
+            .join(&published)
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        self.members.push(version.clone());
+        self.modified.push(modified);
+        self.base_digest = digest;
+        self.record.base = published;
+        // Ledger timings restart: the wait and overhead so far are recorded.
+        self.started = Instant::now();
+        self.waited = Duration::ZERO;
+        // At the last representable stamp the output keeps the published
+        // name, whose exclusive move then fails.
+        if let Some(next) = next_stamp(version.stamp) {
+            self.retarget(version.with_stamp(next));
+        } else {
+            let _ = self.holder_file.rewrite(&self.record);
+        }
+    }
+
+    /// Points the holder record and indicator at a new output name. Both
+    /// are advisory; a failure to rewrite either never blocks the edit.
+    fn retarget(&mut self, output: String) {
+        if output == self.record.output {
+            return;
+        }
+        self.record.output = output;
+        let _ = self.holder_file.rewrite(&self.record);
+        // The old indicator goes first: a new name never replaces a file.
+        self.indicator = None;
+        self.indicator = self.editor.show(&self.series, &self.record);
+    }
+
+    /// One publication attempt of `staged` to the current output name,
+    /// recorded in the ledger under `run_id`. The locks stay held.
+    fn publish(&self, staged: &Path, run_id: &str, child: ChildEnd) -> Attempt {
         const SHARE_DELETE: u32 = 4;
         let ChildEnd { exit: child, child: child_time, still_running } = child;
-        let staged = self.record.staged.clone();
+        let staged = staged.to_path_buf();
         let base = self.base_path();
         let output = self.output_path();
         let staged_exists = staged.is_file();
@@ -491,7 +625,7 @@ impl Prepared {
         }
         let entry = Line::Run(Entry {
             finished_at: jiff::Timestamp::now(),
-            run_id: self.record.run_id.clone(),
+            run_id: run_id.to_owned(),
             holder: self.record.label.clone(),
             message: self.record.message.clone(),
             pid: self.record.pid,
@@ -505,8 +639,7 @@ impl Prepared {
             child_ms: Some(millis(child_time)),
             overhead_ms: Some(millis(self.started.elapsed().saturating_sub(self.waited + child_time))),
         });
-        let ledger_path = self.series.ledger_path();
-        let recorded = ledger::append(&ledger_path, &entry);
+        let recorded = ledger::append(&self.series.ledger_path(), &entry);
 
         // Someone outside xllock (usually the person) may have saved a
         // later version while the child ran; the published output is then
@@ -522,34 +655,51 @@ impl Prepared {
                 .collect(),
             _ => Vec::new(),
         };
-        let Self { series, record, base_digest, waited, mut notices, indicator, holder_file, lock, .. } = self;
-        drop(indicator);
-        drop(holder_file);
-        drop(lock);
+        Attempt { result, staged, output_sha256, newer, recorded }
+    }
 
-        let publication = result?;
-        if publication == Publication::NoOutput && output_sha256 == Some(base_digest) {
+    fn notices_for(&self, attempt: &Attempt) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        if matches!(attempt.result, Ok(Publication::NoOutput)) && attempt.output_sha256 == Some(self.base_digest) {
             notices.push(Notice {
                 code: "unchanged_output",
-                message: format!("unchanged copy left at {}", staged.display()),
+                message: format!("unchanged copy left at {}", attempt.staged.display()),
             });
         }
-        if !newer.is_empty() {
+        if !attempt.newer.is_empty() {
             notices.push(Notice {
                 code: "newer_version_exists",
                 message: format!(
                     "{} was published, but {} appeared during publication. Compare the versions before continuing",
-                    record.output,
-                    newer.join(", ")
+                    self.record.output,
+                    attempt.newer.join(", ")
                 ),
             });
         }
-        if let Err(e) = recorded {
+        if let Err(e) = &attempt.recorded {
             notices.push(Notice {
                 code: "ledger_not_written",
-                message: format!("could not append to {}: {e}", ledger_path.display()),
+                message: format!("could not append to {}: {e}", self.series.ledger_path().display()),
             });
         }
-        Ok(Finished { series, record, base_digest, publication, waited, notices })
+        notices
     }
+}
+
+/// One publication attempt, before the locks are released or moved on.
+struct Attempt {
+    result: Result<Publication, Error>,
+    staged: PathBuf,
+    output_sha256: Option<Digest>,
+    newer: Vec<String>,
+    recorded: std::io::Result<()>,
+}
+
+/// A checkpoint that passed the publication checks. Both locks are still
+/// held and editing continues.
+#[derive(Debug)]
+pub struct Checkpointed {
+    /// `NoOutput` when the copy equals the current base.
+    pub publication: Publication,
+    pub notices: Vec<Notice>,
 }
