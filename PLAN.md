@@ -850,7 +850,7 @@ Real keyboard activation and cloud-specific menus remain unverified.
 [v0.3.1](https://github.com/cpaikr/xllock/releases/tag/v0.3.1) shipped
 on 2026-12-16.
 
-### Checkpoints from F12 (0.3.2)
+### Checkpoints from F12 (0.3.2, published)
 
 On 2026-12-17 the owner approved keeping a version without closing:
 F12 / Save As offers to publish the current state as the next version and
@@ -927,7 +927,10 @@ an offscreen rendering showed every caption whole. Closing right after a
 checkpoint (expected: no duplicate) was not exercised in real Excel; the
 protocol test covers it. Two later runs were set aside by the owner as
 not done properly.
-### Unpublished Explorer edits (0.3.3, not released)
+[v0.3.2](https://github.com/cpaikr/xllock/releases/tag/v0.3.2) shipped
+on 2026-12-17.
+
+### Unpublished Explorer edits (0.3.3)
 
 On 2026-12-17 a saved Explorer edit was not published because the launcher
 could not confirm Excel's close. The lock was released, the ledger had no
@@ -943,7 +946,7 @@ agent had also retried `run` and asked the person instead of using
 - The `locked` hint gives the `xllock wait` command and says when a person
   holds the turn.
 - The likely cause of the unconfirmed close is fixed separately, see
-  [Cancelled Save As](#cancelled-save-as-blocked-publication-unreleased).
+  [Cancelled Save As](#cancelled-save-as-blocked-publication-033).
 
 Checks: eight protocol tests in `tests/manual/unpublished.rs`; not exercised
 with real Excel.
@@ -951,7 +954,7 @@ with real Excel.
 Track certification and publication in the [release runs](https://github.com/cpaikr/xllock/actions/workflows/release.yml)
 under the [release runbook](docs/release.md).
 
-### Cancelled Save As blocked publication (unreleased)
+### Cancelled Save As blocked publication (0.3.3)
 
 A real Explorer session on 2026-12-17 saved with Ctrl+S, closed, and was
 refused as an uncertain save; the staged copy stayed unpublished.

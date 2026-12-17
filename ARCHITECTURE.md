@@ -1,8 +1,8 @@
 # Architecture
 
-**Status: 0.3.2 adds [checkpoints](#checkpoints): F12 in an Explorer
-edit publishes a version without closing. Explorer and the CLI share
-folder-local suffix decisions introduced in 0.3.0.**
+**Status: 0.3.3 warns about Explorer edits that ended unpublished, and a
+cancelled Save As no longer blocks publication. [Checkpoints](#checkpoints)
+from F12 came in 0.3.2, folder-local suffix decisions in 0.3.0.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,
 open questions, and the next action. Facts about
