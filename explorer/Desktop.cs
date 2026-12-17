@@ -321,21 +321,49 @@ internal sealed class Desktop : Launcher.IDesktop
             "새 버전으로 남겼습니다. 계속 편집하세요.\n" + published));
     }
 
+    // Sized to its text: no caption or line is wrapped or cut at any DPI.
     internal static Form SaveAsPanel()
     {
-        var dialog = Panel("새 버전으로 남길까요?",
-            "지금 내용을 저장해 다음 버전으로 등록하고, 이 창에서 계속 편집합니다.\n" +
-            "다른 이름으로 저장하면 이 편집은 새 버전으로 등록되지 않습니다.");
-        dialog.Text = "xllock - 다른 이름으로 저장";
-        dialog.ControlBox = true;
-        dialog.MinimizeBox = false;
-        dialog.TopMost = true;
-        dialog.ShowInTaskbar = true;
-        var keep = ActionButton(dialog, "새 버전으로 남기고 계속 편집", 22, 214);
-        keep.DialogResult = DialogResult.Yes;
-        ActionButton(dialog, "다른 이름으로 저장", 244, 136).DialogResult = DialogResult.No;
-        var cancel = ActionButton(dialog, "취소", 390, 74);
-        cancel.DialogResult = DialogResult.Cancel;
+        var dialog = new Form {
+            Text = "xllock - 다른 이름으로 저장", StartPosition = FormStartPosition.CenterScreen,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            Font = new Font("Malgun Gothic", 10), AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScaleDimensions = new SizeF(96, 96), BackColor = Color.White, TopMost = true,
+            ShowInTaskbar = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(20, 16, 20, 16)
+        };
+        var layout = new FlowLayoutPanel {
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
+        };
+        layout.Controls.Add(new Label {
+            Text = "새 버전으로 남길까요?", Name = "title", AutoSize = true, UseMnemonic = false,
+            Font = new Font(dialog.Font.FontFamily, 13, FontStyle.Bold),
+            ForeColor = Color.FromArgb(18,87,65), Margin = new Padding(0, 0, 0, 10)
+        });
+        layout.Controls.Add(new Label {
+            Name = "detail", AutoSize = true, UseMnemonic = false, Margin = new Padding(2, 0, 0, 18),
+            Text = "지금 내용을 저장해 다음 버전으로 등록하고, 이 창에서 계속 편집합니다.\n" +
+                "다른 이름으로 저장하면 이 편집은 새 버전으로 등록되지 않습니다."
+        });
+        var buttons = new FlowLayoutPanel {
+            FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
+        };
+        Func<string, DialogResult, Button> add = (caption, result) => {
+            var button = new Button {
+                Text = caption, DialogResult = result, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                MinimumSize = new Size(80, 36), Padding = new Padding(10, 0, 10, 0), Margin = new Padding(0, 0, 10, 0)
+            };
+            buttons.Controls.Add(button);
+            return button;
+        };
+        var keep = add("새 버전으로 남기고 계속 편집", DialogResult.Yes);
+        add("다른 이름으로 저장", DialogResult.No);
+        var cancel = add("취소", DialogResult.Cancel);
+        cancel.Margin = Padding.Empty;
+        layout.Controls.Add(buttons);
+        dialog.Controls.Add(layout);
         dialog.AcceptButton = keep;
         dialog.CancelButton = cancel;
         dialog.ActiveControl = keep;

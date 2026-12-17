@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -486,10 +487,16 @@ internal sealed class UiTests : Launcher.IDesktop
             using (var form = Desktop.Panel("대기",caption)) Check(form.Controls["detail"].Text.Contains(turn.holder.message));
             using (var prompt = Desktop.SaveAsPanel())
             {
-                var buttons = prompt.Controls.OfType<System.Windows.Forms.Button>().ToArray();
+                prompt.PerformLayout();
+                Func<System.Windows.Forms.Control, IEnumerable<System.Windows.Forms.Control>> all = null;
+                all = c => c.Controls.Cast<System.Windows.Forms.Control>().SelectMany(x => new[] { x }.Concat(all(x)));
+                var buttons = all(prompt).OfType<System.Windows.Forms.Button>().ToArray();
                 Check(buttons.Select(b => b.Text).SequenceEqual(new[] { "새 버전으로 남기고 계속 편집", "다른 이름으로 저장", "취소" }));
                 Check(prompt.AcceptButton == buttons[0] && prompt.CancelButton == buttons[2] && prompt.TopMost);
-                Check(buttons.All(b => b.Right <= prompt.ClientSize.Width - 12));
+                // Captions and lines extend the dialog instead of wrapping or being cut.
+                foreach (var c in all(prompt).Where(c => c is System.Windows.Forms.Button || c is System.Windows.Forms.Label))
+                    Check(c.Width >= c.PreferredSize.Width && c.Height >= c.PreferredSize.Height &&
+                        prompt.RectangleToClient(c.RectangleToScreen(c.ClientRectangle)).Right <= prompt.ClientSize.Width);
             }
             foreach (bool readOnly in new[] { true, false })
             {

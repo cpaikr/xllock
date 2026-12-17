@@ -120,6 +120,8 @@ fn checkpoints_in_one_minute_get_increasing_names_and_repeats_publish_nothing() 
     send(&mut human, "cancel");
     let done = finish(human);
     assert_eq!(done.ok()["state"], "cancelled");
+    // The unused folder for a next copy does not outlive the edit.
+    assert!(!Path::new(turn["checkpoint"].as_str().unwrap()).parent().unwrap().exists());
     assert_eq!(done.ok()["checkpoints"].as_array().unwrap().len(), 3);
     assert_eq!(w.ledger(KEY).iter().filter(|l| l["outcome"] == "no_output").count(), 1);
 }

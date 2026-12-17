@@ -139,7 +139,13 @@ fn edit(mut prepared: Prepared, rx: &mpsc::Receiver<String>) -> Result<Output, F
                     json!(prepared.prepare_checkpoint().unwrap_or_else(|_| prepared.checkpoint_path()));
                 event(&reply)?;
             }
-            _ => return Ok(cancelled_after(&published)),
+            _ => {
+                // Only an empty folder for an unused copy goes.
+                if let Some(pending) = prepared.checkpoint_path().parent() {
+                    let _ = std::fs::remove_dir(pending);
+                }
+                return Ok(cancelled_after(&published));
+            }
         }
     }
     let end = ChildEnd { exit: Ok(0), child: started.elapsed(), still_running: vec![] };
