@@ -60,11 +60,11 @@ registry and require no Excel installation. Release binaries are unsigned.
 
 ## Maintainer-controlled Actions
 
-Every job, including the reusable CI job, requires both `github.actor` and
-`github.triggering_actor` to be `sjunepark`; anyone else's run or re-run is
-skipped. CI runs for pushes to `main`, for the owner's pull requests from a
-branch of this repository, and by manual dispatch. Release runs only by
-manual dispatch; pushing a tag starts nothing.
+CI runs on owner pushes to `main`, manual dispatches and same-repository
+pull requests by the owner, Renovate or Dependabot. For bot PRs, the bot
+must also trigger the original run. Only the original bot or `sjunepark`
+may rerun it. All other runs require `sjunepark` as both the original and
+rerun actor. Release runs only by manual dispatch. Pushing a tag starts nothing.
 
 Release evidence is a successful `CI` run on `main` for the exact source
 commit, triggered by a push or a dispatch, started and last re-run by

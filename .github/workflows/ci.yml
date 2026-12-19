@@ -28,16 +28,22 @@ concurrency:
 
 jobs:
   check:
-    # Every run needs the owner as both the original and the re-run actor.
-    # Pull request runs start only for the owner's own same-repository pull
-    # requests; anyone else's is reviewed first and run by workflow_dispatch.
+    # The bot exception applies only to same-repository PRs, never release runs.
     if: >-
-      github.actor == 'sjunepark' &&
-      github.triggering_actor == 'sjunepark' && (
-        github.event_name != 'pull_request' || (
-          github.event.pull_request.user.login == 'sjunepark' &&
-          github.event.pull_request.head.repo.full_name == github.repository
+      (
+        github.actor == 'sjunepark' &&
+        github.triggering_actor == 'sjunepark' && (
+          github.event_name != 'pull_request' || (
+            github.event.pull_request.user.login == 'sjunepark' &&
+            github.event.pull_request.head.repo.full_name == github.repository
+          )
         )
+      ) || (
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor == github.event.pull_request.user.login &&
+        (github.actor == 'renovate[bot]' || github.actor == 'dependabot[bot]') &&
+        (github.triggering_actor == github.actor || github.triggering_actor == 'sjunepark')
       )
     # Windows only: xllock is built on Job Objects, Windows share modes and
     # Windows file locks, so the workspace neither builds nor tests elsewhere.
