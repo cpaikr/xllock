@@ -57,8 +57,8 @@
 - Before pushing, run `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings`, and `cargo test`. CI runs the
   same three plus the offline Explorer build and tests on Windows only,
-  for the owner's pull requests and pushes to
-  `main`; the workspace does not build on other systems.
+  for same-repository owner, Renovate and Dependabot pull requests and
+  owner pushes to `main`; the workspace does not build on other systems.
 
 ## Temporary artifacts
 
