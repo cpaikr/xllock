@@ -1,7 +1,8 @@
 # Architecture
 
-**Status: 0.3.3 warns about Explorer edits that ended unpublished, and a
-cancelled Save As no longer blocks publication. [Checkpoints](#checkpoints)
+**Status: 0.3.4 closes the hidden Excel a failed Explorer open leaves
+and lets Explorer edit a version marked read-only. 0.3.3 warns about
+Explorer edits that ended unpublished. [Checkpoints](#checkpoints)
 from F12 came in 0.3.2, folder-local suffix decisions in 0.3.0.**
 [PLAN.md](PLAN.md) tracks
 the [consumer skill](skills/xllock/SKILL.md), releases, decisions,

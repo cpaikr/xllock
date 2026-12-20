@@ -930,7 +930,7 @@ not done properly.
 [v0.3.2](https://github.com/cpaikr/xllock/releases/tag/v0.3.2) shipped
 on 2026-12-17.
 
-### Unpublished Explorer edits (0.3.3)
+### Unpublished Explorer edits (0.3.3, published)
 
 On 2026-12-17 a saved Explorer edit was not published because the launcher
 could not confirm Excel's close. The lock was released, the ledger had no
@@ -946,7 +946,7 @@ agent had also retried `run` and asked the person instead of using
 - The `locked` hint gives the `xllock wait` command and says when a person
   holds the turn.
 - The likely cause of the unconfirmed close is fixed separately, see
-  [Cancelled Save As](#cancelled-save-as-blocked-publication-033).
+  [Cancelled Save As](#cancelled-save-as-blocked-publication-033-published).
 
 Checks: eight protocol tests in `tests/manual/unpublished.rs`; not exercised
 with real Excel.
@@ -954,7 +954,7 @@ with real Excel.
 Track certification and publication in the [release runs](https://github.com/cpaikr/xllock/actions/workflows/release.yml)
 under the [release runbook](docs/release.md).
 
-### Cancelled Save As blocked publication (0.3.3)
+### Cancelled Save As blocked publication (0.3.3, published)
 
 A real Explorer session on 2026-12-17 saved with Ctrl+S, closed, and was
 refused as an uncertain save; the staged copy stayed unpublished.
@@ -967,7 +967,10 @@ published. That the failed session cancelled a Save As is inferred,
 not observed. Each Excel instance started for a session also stays
 running after its workbook closes, as an empty window or hidden.
 
-### Failed open left a hidden Excel (unreleased)
+[v0.3.3](https://github.com/cpaikr/xllock/releases/tag/v0.3.3) shipped
+on 2026-12-17.
+
+### Failed open left a hidden Excel (0.3.4)
 
 On 2026-12-21 a malformed workbook was refused with `0x800A03EC` and each
 attempt left an empty, hidden Excel running. Reproduced with an invented
