@@ -48,6 +48,9 @@ internal sealed class UiTests : Launcher.IDesktop
         if (!condition) throw new Exception("unexpected launcher state");
     }
 
+    int closes;
+    public void Close(bool save) { Check(!save); closes++; }
+
     public object Open(string path, int UpdateLinks, bool ReadOnly, bool IgnoreReadOnlyRecommended,
                        bool Notify, bool AddToMru)
     {
@@ -135,6 +138,9 @@ internal sealed class UiTests : Launcher.IDesktop
         }
         Check(selection == (mode == "current" || mode == "whileEditing" ? latest : selected) && basis == latest);
         Check(readOnly == (mode == "read") && readOnly == (path == basis));
+        // A read-only base must still give an editable working copy.
+        if (mode == "current") Check((File.GetAttributes(path) & FileAttributes.ReadOnly) == 0 &&
+            (File.GetAttributes(basis) & FileAttributes.ReadOnly) != 0);
         using (var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
             Check(reader.ReadToEnd() == "v2");
         if (mode == "unavailable") throw new IOException("Excel unavailable");
@@ -235,12 +241,14 @@ internal sealed class UiTests : Launcher.IDesktop
         bool busy = action == "read" || action == "cancel" || action == "wait" || action == "busyRead";
         bool open = action.StartsWith("old") || action == "busyRead" || action == "wait" || action == "current";
         string pick = mode == "current" ? latest : selected;
+        if (mode == "current") File.SetAttributes(latest, FileAttributes.ReadOnly);
         using (external = busy ? new FileStream(latest, FileMode.Open, FileAccess.ReadWrite, FileShare.Read) : null)
         using (var client = new Launcher(pick))
         {
             try { client.Run(pick, this, open); Check(mode != "unavailable"); }
             catch (IOException e) { if (mode != "unavailable" || !e.Message.Contains("Excel unavailable")) throw; }
         }
+        File.SetAttributes(latest, FileAttributes.Normal);
         Check(opens == (action == "cancel" || action == "oldCancel" ? 0 : 1));
         Check(saveAsNotices == (action == "saveAs" ? 1 : 0));
         if (action == "saveAs") Check(File.ReadAllText(Path.Combine(dir, "separate.xlsm")) == "separate");
@@ -415,6 +423,34 @@ internal sealed class UiTests : Launcher.IDesktop
         }
     }
 
+    // Stands in for the Excel instance left by a failed open.
+    public sealed class FailedExcel
+    {
+        public bool Visible { get; set; }
+        public bool UserControl { get; set; }
+        public int Count { get; set; }
+        public bool Rejects;
+        public int Quits;
+        public FailedExcel Workbooks
+        {
+            get
+            {
+                if (Rejects) throw new COMException("rejected", unchecked((int)0x80010001));
+                return this;
+            }
+        }
+        public void Quit() { Quits++; }
+    }
+
+    static void FailedOpenCleanup()
+    {
+        var unused = new FailedExcel();
+        Check(ExcelSession.QuitUnused(unused) && unused.Quits == 1);
+        foreach (var used in new[] { new FailedExcel { Visible = true }, new FailedExcel { UserControl = true },
+            new FailedExcel { Count = 1 }, new FailedExcel { Rejects = true } })
+            Check(!ExcelSession.QuitUnused(used) && used.Quits == 0);
+    }
+
     void StartupFailures()
     {
         Check(ExcelRetry.RetryDelay(1, 9800) == 200 && ExcelRetry.RetryDelay(2, 9801) == -1);
@@ -440,7 +476,7 @@ internal sealed class UiTests : Launcher.IDesktop
             Check(CoRegisterMessageFilter(outer, out restored) == 0 && restored == outer);
         }
 
-        string step = "작업 사본 열기";
+        string step = ExcelSession.OpenCopyStep;
         var failure = ExcelSession.OpenFailure(new System.Reflection.TargetInvocationException(rejected), step, 2, dir);
         Check(failure.Message.Contains("문서 복구") && !failure.Message.Contains("권한"));
         string file = Path.Combine(dir, "xllock", "excel-open-error.log");
@@ -457,6 +493,12 @@ internal sealed class UiTests : Launcher.IDesktop
         failure = ExcelSession.OpenFailure(other, step, 0, selected);
         Check(failure.InnerException == other && failure.Message.Contains(other.Message) &&
             !failure.Message.Contains("권한") && !failure.Message.Contains("문서 복구"));
+        // Excel reports a malformed workbook only as this generic error.
+        Check(failure.Message.Contains("손상") && failure.Message.Contains("최신본을"));
+        string viewing = ExcelSession.OpenFailure(other, ExcelSession.OpenReadOnlyStep, 0, dir).Message;
+        Check(viewing.Contains("손상") && !viewing.Contains("최신본"));
+        Check(!ExcelSession.OpenFailure(other, "Excel 창 표시", 0, dir).Message.Contains("손상"));
+        Check(!ExcelSession.OpenFailure(new COMException(latest, unchecked((int)0x80004005)), step, 0, dir).Message.Contains("손상"));
     }
 
     [STAThread]
@@ -469,6 +511,7 @@ internal sealed class UiTests : Launcher.IDesktop
             Console.InputEncoding = System.Text.Encoding.UTF8;
             var test = new UiTests();
             test.StartupFailures();
+            FailedOpenCleanup();
             CheckNotice();
             var close = new ExcelSession.CloseState { Closing = true };
             close.StillOpen(test);
@@ -518,8 +561,9 @@ internal sealed class UiTests : Launcher.IDesktop
                 test.FullName = "saved-as";
                 Check(ExcelSession.Find(test,test) == "saved-as" && ExcelSession.Find(test,new object()) == null);
                 test.mode = "mismatch";
+                test.closes = 0;
                 try { ExcelSession.OpenChecked(test,test,test.latest,readOnly); throw new Exception("accepted wrong mode"); }
-                catch (IOException) { Check(test.AutomationSecurity == 1); }
+                catch (IOException) { Check(test.AutomationSecurity == 1 && test.closes == 1); }
             }
             test.FullName = null;
             test.AutomationSecurity = 1;

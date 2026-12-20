@@ -967,6 +967,28 @@ published. That the failed session cancelled a Save As is inferred,
 not observed. Each Excel instance started for a session also stays
 running after its workbook closes, as an empty window or hidden.
 
+### Failed open left a hidden Excel (unreleased)
+
+On 2026-12-21 a malformed workbook was refused with `0x800A03EC` and each
+attempt left an empty, hidden Excel running. Reproduced with an invented
+workbook holding two `pageMargins` elements (`.tmp/manual/leak/`), in edit
+and read-only mode: the instances outlived the launcher. The owner approved
+a narrow exception to never quitting Excel, described in step 4 of
+[ARCHITECTURE.md](ARCHITECTURE.md). With it, both instances were gone after
+the launcher exited, while those from the earlier build remained. They stay
+while the error dialog is open because the launcher still holds references.
+The dialog also names possible file damage for this code. Instances left
+after a normal close are unchanged. Not yet checked through real Explorer.
+
+A check for the same pattern found a second trigger. A base with the
+Windows read-only attribute passed it to the working copy, so Excel opened
+the copy read-only, the launcher refused it, and a hidden Excel stayed with
+the workbook open. The launcher now clears the attribute on the copy, and a
+workbook opened in the wrong mode is closed unsaved before the error. One
+probe of closing the window with no edits did not reproduce the instance
+left after a normal close: Excel exited within 15 seconds. Failures after
+PERSONAL.xlsb is loaded still leave the hidden instance running.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file

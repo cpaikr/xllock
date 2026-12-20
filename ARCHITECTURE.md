@@ -221,7 +221,10 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    It verifies full path and mode before making Excel visible. See
    [Workbooks.Open](https://learn.microsoft.com/en-us/office/vba/api/excel.workbooks.open)
    and [AutomationSecurity](https://learn.microsoft.com/en-us/office/vba/api/excel.application.automationsecurity)
-   for the Excel 4.0 macro exception. Never quit or kill this process.
+   for the Excel 4.0 macro exception. Never kill this process. Ask it to quit only
+   after a failed open, and only if it is still hidden, not under user
+   control and has no workbooks. If a check fails or Excel rejects the
+   call, leave it running. Excel exits once the launcher's error closes.
    After verifying a writable copy, open only `StartupPath\PERSONAL.xlsb`
    read-only with AutomationSecurityByUI and events off, then hide its
    window and restore both settings before tracking saves. A COM failure
