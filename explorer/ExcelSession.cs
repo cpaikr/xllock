@@ -238,7 +238,9 @@ internal sealed class ExcelSession : IDisposable
                 // Excel's generic failure. From Workbooks.Open it is also
                 // all Excel says about a malformed workbook, so name that.
                 if ((uint)cause.HResult == 0x800A03EC && (step == OpenCopyStep || step == OpenReadOnlyStep))
-                    message += "\n파일이 손상되었을 수 있습니다. 탐색기에서 선택한 파일을 Excel에서 직접 열어 확인하세요.";
+                    // Editing copies the latest version, whichever was selected.
+                    message += "\n파일이 손상되었을 수 있습니다. " + (step == OpenCopyStep ? "최신본을" : "열려던 파일을") +
+                        " Excel에서 직접 열어 확인하세요.";
                 break;
         }
         return new IOException(message + "\n실패 단계  " + detail, error);

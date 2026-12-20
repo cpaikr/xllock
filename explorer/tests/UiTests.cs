@@ -494,8 +494,9 @@ internal sealed class UiTests : Launcher.IDesktop
         Check(failure.InnerException == other && failure.Message.Contains(other.Message) &&
             !failure.Message.Contains("권한") && !failure.Message.Contains("문서 복구"));
         // Excel reports a malformed workbook only as this generic error.
-        Check(failure.Message.Contains("손상"));
-        Check(ExcelSession.OpenFailure(other, ExcelSession.OpenReadOnlyStep, 0, dir).Message.Contains("손상"));
+        Check(failure.Message.Contains("손상") && failure.Message.Contains("최신본을"));
+        string viewing = ExcelSession.OpenFailure(other, ExcelSession.OpenReadOnlyStep, 0, dir).Message;
+        Check(viewing.Contains("손상") && !viewing.Contains("최신본"));
         Check(!ExcelSession.OpenFailure(other, "Excel 창 표시", 0, dir).Message.Contains("손상"));
         Check(!ExcelSession.OpenFailure(new COMException(latest, unchecked((int)0x80004005)), step, 0, dir).Message.Contains("손상"));
     }
