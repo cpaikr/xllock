@@ -259,6 +259,9 @@ internal sealed class Launcher : IDisposable
         // Copy, never SaveAs the original. Excel may rewrite a workbook
         // even on a save with no edits. Opening this copy does not save it.
         File.Copy(turn.@base, turn.staged, false);
+        // The copy inherits the base's read-only attribute, with which Excel
+        // refuses to edit it. The base itself is never written, so keep its own.
+        File.SetAttributes(turn.staged, File.GetAttributes(turn.staged) & ~FileAttributes.ReadOnly);
         try
         {
             if (!Unchanged(turn)) throw new IOException("복사하는 동안 최신본이 바뀌었습니다. 다시 시도하세요.");

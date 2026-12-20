@@ -48,6 +48,9 @@ internal sealed class UiTests : Launcher.IDesktop
         if (!condition) throw new Exception("unexpected launcher state");
     }
 
+    int closes;
+    public void Close(bool save) { Check(!save); closes++; }
+
     public object Open(string path, int UpdateLinks, bool ReadOnly, bool IgnoreReadOnlyRecommended,
                        bool Notify, bool AddToMru)
     {
@@ -135,6 +138,9 @@ internal sealed class UiTests : Launcher.IDesktop
         }
         Check(selection == (mode == "current" || mode == "whileEditing" ? latest : selected) && basis == latest);
         Check(readOnly == (mode == "read") && readOnly == (path == basis));
+        // A read-only base must still give an editable working copy.
+        if (mode == "current") Check((File.GetAttributes(path) & FileAttributes.ReadOnly) == 0 &&
+            (File.GetAttributes(basis) & FileAttributes.ReadOnly) != 0);
         using (var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
             Check(reader.ReadToEnd() == "v2");
         if (mode == "unavailable") throw new IOException("Excel unavailable");
@@ -235,12 +241,14 @@ internal sealed class UiTests : Launcher.IDesktop
         bool busy = action == "read" || action == "cancel" || action == "wait" || action == "busyRead";
         bool open = action.StartsWith("old") || action == "busyRead" || action == "wait" || action == "current";
         string pick = mode == "current" ? latest : selected;
+        if (mode == "current") File.SetAttributes(latest, FileAttributes.ReadOnly);
         using (external = busy ? new FileStream(latest, FileMode.Open, FileAccess.ReadWrite, FileShare.Read) : null)
         using (var client = new Launcher(pick))
         {
             try { client.Run(pick, this, open); Check(mode != "unavailable"); }
             catch (IOException e) { if (mode != "unavailable" || !e.Message.Contains("Excel unavailable")) throw; }
         }
+        File.SetAttributes(latest, FileAttributes.Normal);
         Check(opens == (action == "cancel" || action == "oldCancel" ? 0 : 1));
         Check(saveAsNotices == (action == "saveAs" ? 1 : 0));
         if (action == "saveAs") Check(File.ReadAllText(Path.Combine(dir, "separate.xlsm")) == "separate");
@@ -552,8 +560,9 @@ internal sealed class UiTests : Launcher.IDesktop
                 test.FullName = "saved-as";
                 Check(ExcelSession.Find(test,test) == "saved-as" && ExcelSession.Find(test,new object()) == null);
                 test.mode = "mismatch";
+                test.closes = 0;
                 try { ExcelSession.OpenChecked(test,test,test.latest,readOnly); throw new Exception("accepted wrong mode"); }
-                catch (IOException) { Check(test.AutomationSecurity == 1); }
+                catch (IOException) { Check(test.AutomationSecurity == 1 && test.closes == 1); }
             }
             test.FullName = null;
             test.AutomationSecurity = 1;

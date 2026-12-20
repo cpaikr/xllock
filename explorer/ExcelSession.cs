@@ -296,7 +296,13 @@ internal sealed class ExcelSession : IDisposable
         finally { app.AutomationSecurity = original; }
         if (opened == null || !String.Equals((string)opened.FullName, path, StringComparison.OrdinalIgnoreCase)
             || (bool)opened.ReadOnly != readOnly)
+        {
+            // Still hidden and unedited. Left open, it would keep this hidden
+            // Excel from being empty, and so from quitting after the failure.
+            try { if (opened != null) opened.Close(false); }
+            catch (COMException) { }
             throw new IOException(readOnly ? "읽기 전용 상태를 확인할 수 없습니다." : "편집 가능한 상태로 열리지 않았습니다.");
+        }
         return opened;
     }
 

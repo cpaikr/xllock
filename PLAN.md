@@ -980,6 +980,15 @@ while the error dialog is open because the launcher still holds references.
 The dialog also names possible file damage for this code. Instances left
 after a normal close are unchanged. Not yet checked through real Explorer.
 
+A check for the same pattern found a second trigger. A base with the
+Windows read-only attribute passed it to the working copy, so Excel opened
+the copy read-only, the launcher refused it, and a hidden Excel stayed with
+the workbook open. The launcher now clears the attribute on the copy, and a
+workbook opened in the wrong mode is closed unsaved before the error. One
+probe of closing the window with no edits did not reproduce the instance
+left after a normal close: Excel exited within 15 seconds. Failures after
+PERSONAL.xlsb is loaded still leave the hidden instance running.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file
