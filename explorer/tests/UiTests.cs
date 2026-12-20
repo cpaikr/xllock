@@ -415,6 +415,34 @@ internal sealed class UiTests : Launcher.IDesktop
         }
     }
 
+    // Stands in for the Excel instance left by a failed open.
+    public sealed class FailedExcel
+    {
+        public bool Visible { get; set; }
+        public bool UserControl { get; set; }
+        public int Count { get; set; }
+        public bool Rejects;
+        public int Quits;
+        public FailedExcel Workbooks
+        {
+            get
+            {
+                if (Rejects) throw new COMException("rejected", unchecked((int)0x80010001));
+                return this;
+            }
+        }
+        public void Quit() { Quits++; }
+    }
+
+    static void FailedOpenCleanup()
+    {
+        var unused = new FailedExcel();
+        Check(ExcelSession.QuitUnused(unused) && unused.Quits == 1);
+        foreach (var used in new[] { new FailedExcel { Visible = true }, new FailedExcel { UserControl = true },
+            new FailedExcel { Count = 1 }, new FailedExcel { Rejects = true } })
+            Check(!ExcelSession.QuitUnused(used) && used.Quits == 0);
+    }
+
     void StartupFailures()
     {
         Check(ExcelRetry.RetryDelay(1, 9800) == 200 && ExcelRetry.RetryDelay(2, 9801) == -1);
@@ -440,7 +468,7 @@ internal sealed class UiTests : Launcher.IDesktop
             Check(CoRegisterMessageFilter(outer, out restored) == 0 && restored == outer);
         }
 
-        string step = "작업 사본 열기";
+        string step = ExcelSession.OpenCopyStep;
         var failure = ExcelSession.OpenFailure(new System.Reflection.TargetInvocationException(rejected), step, 2, dir);
         Check(failure.Message.Contains("문서 복구") && !failure.Message.Contains("권한"));
         string file = Path.Combine(dir, "xllock", "excel-open-error.log");
@@ -457,6 +485,11 @@ internal sealed class UiTests : Launcher.IDesktop
         failure = ExcelSession.OpenFailure(other, step, 0, selected);
         Check(failure.InnerException == other && failure.Message.Contains(other.Message) &&
             !failure.Message.Contains("권한") && !failure.Message.Contains("문서 복구"));
+        // Excel reports a malformed workbook only as this generic error.
+        Check(failure.Message.Contains("손상"));
+        Check(ExcelSession.OpenFailure(other, ExcelSession.OpenReadOnlyStep, 0, dir).Message.Contains("손상"));
+        Check(!ExcelSession.OpenFailure(other, "Excel 창 표시", 0, dir).Message.Contains("손상"));
+        Check(!ExcelSession.OpenFailure(new COMException(latest, unchecked((int)0x80004005)), step, 0, dir).Message.Contains("손상"));
     }
 
     [STAThread]
@@ -469,6 +502,7 @@ internal sealed class UiTests : Launcher.IDesktop
             Console.InputEncoding = System.Text.Encoding.UTF8;
             var test = new UiTests();
             test.StartupFailures();
+            FailedOpenCleanup();
             CheckNotice();
             var close = new ExcelSession.CloseState { Closing = true };
             close.StillOpen(test);

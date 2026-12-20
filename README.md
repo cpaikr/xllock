@@ -207,6 +207,11 @@ Save any needed recovery copies under separate names outside the series
 and compare them with the latest version before resuming work. Avoid
 ending Excel in Task Manager. Other workbooks may have unsaved changes.
 
+If the failure is `0x800A03EC` while opening the copy, the selected workbook
+may be malformed, for example after a tool edited its XML directly. Open that
+file in Excel yourself. If Excel refuses it too, repair or regenerate it and
+save the result as the next version. Retrying through xllock cannot help.
+
 Starting with 0.2.4, Explorer retries rejected calls for up to ten
 seconds from the first rejection. If opening still fails, the dialog
 identifies the failed step, error code and retry count. The launcher

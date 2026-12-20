@@ -159,7 +159,7 @@ internal sealed class ExcelSession : IDisposable
                 books = app.Workbooks;
                 if (((dynamic)books).Count != 0)
                     throw new InvalidOperationException("새 Excel 창에 다른 파일이 열려 있어 중단했습니다.\n" + RecoveryHint);
-                step = readOnly ? "읽기 전용으로 열기" : "작업 사본 열기";
+                step = readOnly ? OpenReadOnlyStep : OpenCopyStep;
                 book = OpenChecked(app, books, path, readOnly);
                 if (!readOnly)
                 {
@@ -176,12 +176,30 @@ internal sealed class ExcelSession : IDisposable
         }
         catch (Exception e)
         {
+            // Set only once the instance was verified as newly created here.
+            if (application != null) QuitUnused(application);
             Dispose();
             throw OpenFailure(e, step, retry == null ? 0 : retry.Retries,
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
         }
     }
 
+    // A failed open otherwise leaves a hidden, empty Excel running even after
+    // this process exits. Quit only while nobody can be using it; on any
+    // doubt or rejected call leave it, and never hide the original failure.
+    internal static bool QuitUnused(dynamic app)
+    {
+        try
+        {
+            if ((bool)app.Visible || (bool)app.UserControl || (int)app.Workbooks.Count != 0) return false;
+            app.Quit();
+            return true;
+        }
+        catch (Exception) { return false; }
+    }
+
+    internal const string OpenReadOnlyStep = "읽기 전용으로 열기";
+    internal const string OpenCopyStep = "작업 사본 열기";
     const string RecoveryHint = "Excel을 직접 열어 문서 복구나 확인 창이 있는지 확인하세요.\n필요한 복구본은 다른 이름으로 저장한 뒤 다시 시도하세요.";
 
     internal static IOException OpenFailure(Exception error, string step, int retries, string local)
@@ -217,6 +235,10 @@ internal sealed class ExcelSession : IDisposable
                 break;
             default:
                 message = "Excel에서 파일을 열지 못했습니다.\n" + cause.Message;
+                // Excel's generic failure. From Workbooks.Open it is also
+                // all Excel says about a malformed workbook, so name that.
+                if ((uint)cause.HResult == 0x800A03EC && (step == OpenCopyStep || step == OpenReadOnlyStep))
+                    message += "\n파일이 손상되었을 수 있습니다. 탐색기에서 선택한 파일을 Excel에서 직접 열어 확인하세요.";
                 break;
         }
         return new IOException(message + "\n실패 단계  " + detail, error);
@@ -316,8 +338,9 @@ internal sealed class ExcelSession : IDisposable
 
     public void Dispose()
     {
-        // Never quit or kill Excel. Even the new instance may now contain
-        // another user workbook. Our short-lived process releases its RCWs.
+        // Never quit or kill Excel here. Even the new instance may now contain
+        // another user workbook. Only QuitUnused may, after a failed open.
+        // Our short-lived process releases its RCWs.
         if (process != null) process.Dispose();
     }
 }
