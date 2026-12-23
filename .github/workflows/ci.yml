@@ -47,7 +47,7 @@ jobs:
       )
     # Windows only: xllock is built on Job Objects, Windows share modes and
     # Windows file locks, so the workspace neither builds nor tests elsewhere.
-    runs-on: windows-2025
+    runs-on: blacksmith-2vcpu-windows-2025
     timeout-minutes: 20
     env:
       RUSTUP_TOOLCHAIN: 1.92.0

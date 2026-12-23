@@ -39,8 +39,8 @@ Every run of the **Release** workflow, candidate or tagged:
    on the source commit by calling `ci.yml`;
 2. reads the version from `Cargo.toml` and, for a tagged run, requires the
    tag to equal `v<version>`;
-3. runs `scripts/publish.ps1 <version>` on `windows-2025`, which builds the
-   CLI and launcher, packs the bundle, installs the archive through the
+3. runs `scripts/publish.ps1 <version>` on Blacksmith's Windows Server 2025
+   runner, which builds the CLI and launcher, packs the bundle, installs the archive through the
    bundled installer, checks the separate launcher checksum and tests
    the installed CLI including compatibility with manual editing. The
    [standalone test](../explorer/tests/BootstrapTests.cs) loads the actual
