@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xllock | Can two writers save in the same minute?</title>
+<style>
+:root{--ink:#172737;--sub:#45596b;--rule:#bfccd2;--paper:#fdfefd;--wash:#f0f4f5;--accent:#155578;--soft:#e1f0f7;--deep:#102b3a;--gold:#ffe194;font-family:system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);background:var(--paper);scroll-padding-top:1.5rem;scrollbar-color:var(--accent) var(--wash)}
+*{box-sizing:border-box}
+body,h1,h2,h3,p,figure,ul,ol,dl,dd,fieldset{margin:0}
+body{line-height:1.65;font-size:clamp(1rem,.96rem + .22vw,1.14rem);overflow-wrap:anywhere}
+a,summary{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:.2em}
+a:hover{text-decoration-thickness:2px}
+summary{font-size:.92rem;font-weight:650;cursor:pointer;padding-block:.55rem}
+summary:hover{text-decoration:underline}
+a:focus-visible,summary:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:4px}
+::selection{background:var(--gold);color:var(--ink)}
+button,code,kbd,samp,pre,select,input,table,svg,text,output{font:inherit;font-variant-numeric:inherit}
+button,select,input{accent-color:var(--accent);caret-color:var(--accent)}
+code,kbd,samp{font-weight:600;font-size:.95em}
+b,strong{font-weight:690}
+h1,h2,h3{line-height:1.15;font-weight:720;text-wrap:balance}
+h1{font-size:clamp(2.18rem,5.2vw,4.4rem);max-width:22ch;letter-spacing:-.033em;margin:.31em 0 .38em}
+h2{font-size:clamp(1.68rem,3.2vw,2.52rem);letter-spacing:-.029em;max-width:29ch}
+h3{font-size:1.27em;letter-spacing:-.016em;margin:2rem 0 .6rem}
+p{max-width:68ch;text-wrap:pretty}
+p+p,ul+p,ol+p,p+ul,p+ol,details+p{margin-top:.94em}
+.frame{max-width:1140px;margin:auto;padding:0 clamp(1.125rem,4.7vw,3.75rem)}
+.mast{display:flex;align-items:baseline;gap:1rem;justify-content:space-between;border-block-end:2px solid var(--ink);font-size:.92rem;padding:1.1rem 0 .89rem}
+.mast b{color:var(--accent);font-weight:750;letter-spacing:-.012em}
+header{padding:clamp(1.6rem,4.5vw,4rem) 0 2.1rem}
+.mast b{display:flex;gap:.65rem;align-items:center}.mast b svg{width:1.65rem;height:1.65rem}.lead{font-size:clamp(1.14rem,1rem + .7vw,1.47rem);line-height:1.45;max-width:63ch}
+.opening{display:grid;grid-template-columns:1.18fr 1fr;align-items:center;gap:clamp(1.6rem,4vw,3.8rem)}
+.opening h1{font-size:clamp(2.1rem,4.3vw,3.65rem);margin-top:0}
+.opening .lead{font-size:clamp(1.11rem,.97rem + .5vw,1.34rem)}
+.opening figure{margin:0;min-width:0;justify-self:stretch}
+.opening figure>svg{width:100%;height:auto;max-height:320px;display:block;background:var(--soft)}
+.opening figcaption{font-size:.89rem;line-height:1.48}
+@media(max-width:780px){.opening{display:block}.opening figure{max-width:480px;margin:1.4rem auto 0}.opening h1{font-size:clamp(2.1rem,6.1vw,2.8rem)}}
+.edition{display:flex;flex-wrap:wrap;gap:.24rem .8rem;align-items:baseline;margin-top:1.65rem;font-size:.88rem;color:var(--sub);line-height:1.5}
+.edition time{font-weight:670}
+.scope{margin-top:.27rem;line-height:1.58;color:var(--sub);font-size:.89rem;max-width:96ch}
+.layout{display:grid;grid-template-columns:minmax(11.3rem,1fr) minmax(0,3.72fr);align-items:start;gap:clamp(1.75rem,4vw,4rem);padding-bottom:2.5rem}
+nav{position:sticky;top:1.3rem;border-top:1px solid var(--rule);padding-top:.85rem;line-height:1.35;font-size:.94rem}
+nav strong{font-size:1.02rem}
+nav ol{list-style:none;padding:0;margin-top:.47rem}
+nav a{display:block;padding:.5rem 0;text-decoration:none;color:var(--sub)}
+nav a:hover,nav a[aria-current]{color:var(--accent);text-decoration:underline;text-decoration-thickness:2px}
+nav a[aria-current]{font-weight:680}
+article{min-width:0}
+section{border-top:1px solid var(--rule);padding:clamp(2rem,4vw,3.6rem) 0}
+section:first-child{padding-top:.7rem}
+section>h2{margin-bottom:1.06rem}
+section>ol,section>ul{padding-inline-start:1.35em;max-width:68ch}
+section>ol li,section>ul li{margin-block:.42em;padding-left:.25em}
+li::marker{color:var(--accent);font-weight:650}
+figure{margin:1.5rem 0}
+figcaption{font-size:.91rem;line-height:1.52;margin-top:.65rem;max-width:78ch;color:var(--sub)}
+.flow{background:var(--wash);padding:1.12rem clamp(.85rem,2.9vw,1.65rem)}
+.flow ol{list-style:none;padding:0}
+.flow li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.85fr);gap:0 1.3rem;align-items:center;font-size:.94rem;line-height:1.48}
+.flow li>strong{padding:.6rem .65rem;background:var(--paper);border:1px solid var(--accent);color:var(--accent);text-align:center}
+.flow .via{display:flex;align-items:center;gap:.65rem;font-size:.82rem;color:var(--sub);grid-column:1/-1;padding:.06rem 0 .17rem calc(17.54% - .46rem);font-weight:590}
+.via svg{flex:none;width:.92rem;height:2rem;color:var(--accent)}
+.matrix{width:100%;border-collapse:collapse;text-align:left;line-height:1.45;font-size:.95rem}
+.matrix td,.matrix th{vertical-align:top;padding:.72rem .67rem;border-bottom:1px solid var(--rule)}
+.matrix th[scope=col]{border-top:2px solid var(--accent);background:var(--soft);color:var(--accent)}
+.matrix th[scope=row]{font-weight:670}
+.matrix .emph{background:var(--wash)}
+.answer{margin:1.4rem 0;background:var(--soft);padding:.45rem 1.24rem .55rem}
+.answer summary{font-size:1em}
+.answer p{padding:.35rem 0 .64rem;font-size:.97em}
+.sources{margin-top:1.5rem;border-top:1px dashed var(--rule)}
+.sources summary{font-size:.89rem;font-weight:590}
+.sources ul{list-style:none;padding:0 0 .4rem}
+.sources li{line-height:1.48;font-size:.91rem;padding:.4rem 0;color:var(--sub)}
+.sources a{display:block;font-weight:640}
+.lab{margin-top:1.6rem;background:var(--wash);padding:clamp(1rem,2.8vw,1.6rem);border-top:3px solid var(--accent)}
+.lab h3{margin:0 0 .8rem;font-size:1.14em}
+.lab p{line-height:1.54}
+.controls{display:flex;flex-wrap:wrap;gap:.55rem .45rem;margin:1.05rem 0}
+button,select{border:1px solid var(--sub);background:var(--paper);color:var(--ink);padding:.64rem .83rem;font-size:.94rem;font-weight:620;cursor:pointer;min-height:44px;line-height:1.35;border-radius:5px;max-width:100%}
+button:hover:not(:disabled),select:hover{color:var(--accent);background:var(--soft);border-color:var(--accent)}
+button[aria-pressed=true],button[aria-pressed=true]:hover:not(:disabled){background:var(--accent);color:white;border-color:var(--accent)}
+button[aria-pressed=true]::before{content:"";display:inline-block;border:1px solid currentColor;width:.48em;height:.48em;vertical-align:.07em;margin-right:.49em;border-radius:50%;background:currentColor}
+button:disabled{opacity:.58;cursor:default}
+.readout{background:var(--paper);padding:1.06rem 1.12rem}
+.readout dl{display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));gap:.6rem;margin-bottom:.88rem;padding-bottom:.95rem;border-bottom:1px solid var(--rule)}
+dt{font-weight:540;color:var(--sub);font-size:.86rem}
+dd{font-weight:710;color:var(--accent);line-height:1.3;font-size:1.06em;margin-top:.18rem}
+.readout p{font-size:.98rem}
+.readout p+p{margin-top:.5rem}
+.jsOnly{display:none}
+html.ready .jsOnly{display:block}
+.facts{display:grid;grid-template-columns:minmax(7rem,1fr) minmax(0,2.8fr);border-top:2px solid var(--accent);margin:1.35rem 0}
+.facts dt,.facts dd{font-size:.95rem;margin:0;padding:.78rem .5rem;color:var(--ink);border-bottom:1px solid var(--rule);line-height:1.52}
+.facts dt{font-weight:670;color:var(--accent)}
+.facts dd{font-weight:400}
+footer{border-top:2px solid var(--ink);padding:1.35rem 0 3.25rem;display:flex;gap:1rem;justify-content:space-between;color:var(--sub);font-size:.92rem}
+@media(max-width:880px){
+.layout{display:block}nav{position:static;padding-bottom:1.3rem}nav ol{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:1.2rem}section:first-child{padding-top:2rem}
+}
+@media(max-width:610px){
+.mast{font-size:.86rem}.mast span{text-align:right}nav{font-size:.9rem}nav a{padding:.62rem 0}
+.flow li{display:block;font-size:.94rem}.flow li>strong{display:block;text-align:left;padding:.5rem .65rem}.flow .via{padding-left:.9rem}.flow li>span:not(.via){display:block;margin:.42rem .23rem 0}
+.matrix,.matrix tbody,.matrix tr{display:block}
+.matrix thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+.matrix td,.matrix th[scope=row]{display:block;border:0;padding:.35rem .6rem}
+.matrix th[scope=row]{background:var(--soft);color:var(--accent);border-top:1px solid var(--accent);padding:.55rem .6rem}
+.matrix td::before{display:block;content:attr(data-k);font-weight:660;color:var(--sub);font-size:.83rem;margin-bottom:.11rem}
+.matrix tr{padding-bottom:.7rem}
+.readout dl{display:flex;flex-direction:column;gap:.55rem}.readout dl div{display:flex;justify-content:space-between;gap:.8rem}.readout dd{margin:0;text-align:right;font-size:1rem}
+.facts{display:block}.facts dt{border:0;padding-bottom:.1rem}.facts dd{padding-top:.1rem}
+}
+@media(max-width:365px){nav ol{grid-template-columns:auto}.mast{flex-wrap:wrap;gap:.18rem}.readout dl div{display:block}.readout dd{text-align:left}}
+@media print{.mast,section,footer{break-inside:auto}nav,.jsOnly,footer a{display:none!important}.layout{display:block}.frame{width:auto;padding:0}body{font-size:11pt}h1{font-size:26pt}h2{font-size:19pt}section{padding:1.6rem 0}h1,h2,h3,summary{break-after:avoid}tr,.answer,.flow li,.readout{break-inside:avoid}header{padding:1.2rem 0}a{color:inherit}}
+</style></head>
+<body><div class="frame" id="top">
+<div class="mast"><b><svg aria-hidden="true" viewBox="0 0 28 28"><path d="M6 12h16v13H6z M9 12V8a5 5 0 0 1 10 0v4 M14 17v3" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none" /></svg>xllock</b><span>Architecture lesson</span></div>
+<header><div class="opening"><div><h1>Can two writers save in the same minute?</h1>
+<p class="lead">Two agents read Orchard at 16:00. One fixes a formula, the other adds a note. Even if they save under different names, one edit can vanish from the latest version. How does xllock keep both?</p></div><figure><svg viewBox="0 0 440 242" role="img" aria-label="Writer A publishes while writer B waits. B must refresh its earlier plan after A releases the lock."><text x="19" y="31" style="font-size:18px;font-weight:710" text-anchor="start" fill="var(--accent)">One series, two plans</text><path d="M99 58h291m-7-5 7 5-7 5" stroke="var(--sub)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none" /><text x="19" y="63" style="font-size:15px;font-weight:610" text-anchor="start" fill="var(--ink)">Time</text><text x="19" y="107" style="font-size:16px;font-weight:650" text-anchor="start" fill="var(--ink)">Writer A</text><rect x="101" y="80" width="145" height="42" rx="3" fill="var(--accent)" stroke="none" stroke-width="1.4"/><text x="173.5" y="107" style="font-size:16px;font-weight:675" text-anchor="middle" fill="#fff">Publish 16:01</text><text x="19" y="171" style="font-size:16px;font-weight:650" text-anchor="start" fill="var(--ink)">Writer B</text><rect x="251" y="144" width="164" height="42" rx="3" fill="var(--accent)" stroke="none" stroke-width="1.4"/><text x="333.0" y="171" style="font-size:16px;font-weight:675" text-anchor="middle" fill="#fff">Read 16:01 first</text><rect x="101" y="144" width="135" height="42" rx="3" fill="#fff" stroke="var(--sub)" stroke-width="1.4"/><text x="168.5" y="171" style="font-size:16px;font-weight:590" text-anchor="middle" fill="var(--ink)">Waiting</text><path d="M246 71v130" stroke="var(--sub)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="4 5"/><text x="245" y="222" style="font-size:15px;font-weight:630" text-anchor="middle" fill="var(--accent)">A releases the lock</text></svg><figcaption>The time inside the filename can run ahead of the clock. The order of versions matters more than the minute on the wall.</figcaption></figure></div>
+<div class="edition"><time datetime="2026-12-23">2026-12-23</time><a href="https://github.com/cpaikr/xllock/commit/b24eb1d1663c3fdca06bfa16bfc6cb333be21198">b24eb1d1663c3fdca06bfa16bfc6cb333be21198</a></div>
+<p class="scope">Windows version series, the Rust command and the optional Explorer companion. All filenames and edits are invented. This snapshot excludes later changes.</p></header>
+<main class="layout"><nav aria-label="Chapters"><strong>In this lesson</strong><ol><li><a href="#system">The writing boundary</a></li><li><a href="#key">Names and groups</a></li><li><a href="#turn">Two writers in time</a></li><li><a href="#clock">Try the timestamp rule</a></li><li><a href="#publish">From staging to history</a></li></ol></nav>
+<article><section id="system"><h2>A turn covers a whole family of files</h2>
+<p>A lock on one workbook would miss the next workbook. Each new version gets a new path. Instead, cooperating writers agree on a stable name for the series and take turns under that name. The lock covers the time between choosing an input and deciding whether to publish an output.</p><figure><div class="flow"><ol><li><strong>Agent or Explorer</strong><span>The agent calls the clap command <code>run</code>. The optional C# companion uses <code>manual</code> for an interactive Excel edit.</span><span class="via"><svg viewBox="0 0 16 36" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M8 1v32M2 26l6 7 6-7"/></svg>A series path and an edit request</span></li><li><strong>Rust library</strong><span>Resolve grouping rules, acquire a Windows file lock, inspect the members and prepare the next name.</span><span class="via"><svg viewBox="0 0 16 36" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M8 1v32M2 26l6 7 6-7"/></svg>Base path and a separate staged output path</span></li><li><strong>Editor</strong><span>A child program or the companion’s fresh Excel instance edits a working copy. The CLI never interprets workbook cells.</span><span class="via"><svg viewBox="0 0 16 36" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M8 1v32M2 26l6 7 6-7"/></svg>A closed staged file and an outcome</span></li><li><strong>Publication</strong><span>Recheck the base and the other members. An exclusive rename can place a finished version beside the earlier ones.</span><span class="via"><svg viewBox="0 0 16 36" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65"><path d="M8 1v32M2 26l6 7 6-7"/></svg>Output name, digest and outcome</span></li><li><strong>History</strong><span>JSON lines retain runs and refusals. Status, audit and the agent hook read different evidence from the folder.</span></li></ol></div><figcaption>Only the editor understands formulas or notes. The coordinator understands names, bytes, file handles and the sequence of operations.</figcaption></figure><p>For a command-line edit, <code>XLLOCK_BASE</code> identifies the chosen input and <code>XLLOCK_OUTPUT</code> points into a private run folder. The two are paths, so the child can use Excel or a file library. The Rust CLI starts the child inside a Windows Job Object. It also checks for surviving helpers before publication. A separate Excel launched by COM can have a different process lifetime.</p>
+<details class="sources"><summary>Check the source on GitHub</summary><ul><li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/Cargo.toml#L1-L28">Cargo.toml, lines 1-28</a>See the Rust workspace, clap, jiff, JSON and Windows job dependencies.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/src/main.rs#L64-L118">crates/xllock-cli/src/main.rs, lines 64-118</a>Find command parsing and the special hook path.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/src/commands.rs#L88-L140">crates/xllock-cli/src/commands.rs, lines 88-140</a>Follow child containment.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/src/commands.rs#L176-L208">crates/xllock-cli/src/commands.rs, lines 176-208</a>See the environment given to the editing program.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/ARCHITECTURE.md#L556-L577">ARCHITECTURE.md, lines 556-577</a>Review the limits of coordination and the separate COM lifetime.</li>
+</ul></details></section>
+<section id="key"><h2>What is the stable name?</h2>
+<p>Read <code>Orchard_261210_1600_A.xlsx</code> from the right. The final recognized timestamp is 10 December 2026 at 16:00. The suffix is <code>_A</code>. The prefix and extension form the family key <code>orchard.xlsx</code> inside this folder. Case differences do not create a new family. A <code>Version</code> stores the filename, the parsed stamp and the byte offset of that stamp. Replacing the stamp can preserve every other character.</p><figure><table class="matrix"><thead><tr><th scope="col">Observed names</th><th scope="col">Rule</th><th scope="col">Which versions compete?</th></tr></thead><tbody><tr><th scope="row">Only suffix A</th><td data-k="Rule">Auto</td><td data-k="Which versions compete?">Versions of A form the sequence.</td></tr><tr><th scope="row">A and B appear</th><td data-k="Rule">No decision yet</td><td data-k="Which versions compete?">Resolve the grouping before picking a base.</td></tr><tr><th scope="row">A and B joined</th><td data-k="Rule">Join with reviewed suffixes</td><td data-k="Which versions compete?">One sequence. The greater stamp wins, then the later filename. A new C needs another decision.</td></tr><tr><th scope="row">A and B split</th><td data-k="Rule">Split</td><td data-k="Which versions compete?">Each suffix has its own lock and history view. Another suffix starts its own group.</td></tr></tbody></table><figcaption>The setting changes how the program groups names. It leaves workbook contents and names alone.</figcaption></figure><p>For a split, the series lock key includes the suffix through a digest, while the ledger is still named for the family. A rule file records the decision. The program holds a shared gate on that decision while operating and checks it again when enumerating members. This avoids silently switching groups after a wait.</p><details class="answer"><summary>The newest file has a different name but exactly the bytes of an older one. Is it automatically the base?</summary><p>No. The default path can return ambiguous_latest. An explicit choice of base can resolve the ambiguity. The output stamp must still be later than the newest member, even if an older input is chosen.</p></details>
+<details class="sources"><summary>Check the source on GitHub</summary><ul><li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/series.rs#L23-L78">crates/xllock/src/series.rs, lines 23-78</a>Read the family key and Version representation.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/series.rs#L107-L150">crates/xllock/src/series.rs, lines 107-150</a>Locate the timestamp parser and skipped owner files.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/series.rs#L237-L278">crates/xllock/src/series.rs, lines 237-278</a>Compare the split lock path and the family ledger.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/series/rules.rs#L23-L63">crates/xllock/src/series/rules.rs, lines 23-63</a>Inspect the suffix set and ambiguity condition.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/series/rules.rs#L113-L143">crates/xllock/src/series/rules.rs, lines 113-143</a>See when the rule is pinned and rechecked.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/tests/manual/series.rs#L19-L62">crates/xllock-cli/tests/manual/series.rs, lines 19-62</a>See how a new suffix affects an edit in progress.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/tests/run.rs#L555-L585">crates/xllock-cli/tests/run.rs, lines 555-585</a>Check the duplicate case against the CLI test.</li>
+</ul></details></section>
+<section id="turn"><h2>A lock cannot repair an old plan</h2>
+<p>Both agents inspected <code>Orchard_261210_1600.xlsx</code> before requesting a turn. Each carries the expected filename and SHA-256 of the file it read. These checks protect edits prepared in advance. A different kind of child can derive its changes from the base supplied at execution time.</p><figure><table class="matrix"><thead><tr><th scope="col">Order</th><th scope="col">Writer A</th><th scope="col">Writer B</th></tr></thead><tbody><tr><th scope="row">Read</th><td data-k="Writer A">Plans a formula fix from 16:00.</td><td data-k="Writer B">Plans a note from the same bytes.</td></tr><tr><th scope="row">First turn</th><td data-k="Writer A">Holds the series lock. Writes to staging.</td><td data-k="Writer B">Waits. The holder record describes A’s work.</td></tr><tr><th scope="row">First publication</th><td data-k="Writer A">Moves the finished workbook to 16:01 and releases the lock.</td><td data-k="Writer B">Acquires the lock. Its expected 16:00 no longer matches.</td></tr><tr><th scope="row">Replan</th><td data-k="Writer A">The 16:01 file now includes the formula fix.</td><td data-k="Writer B">Receives base_moved before the child runs. Reads 16:01 and revises its plan.</td></tr><tr><th scope="row">Second turn</th><td data-k="Writer A">No further write.</td><td data-k="Writer B">Publishes 16:02 with both edits, assuming all checks pass.</td></tr></tbody></table><figcaption>Local time stays at 16:00 throughout. The second successful edit starts from the first output.</figcaption></figure><p>The lock is an operating-system lock held by an open file handle. The <code>.holder.json</code> record explains who holds it. A waiter registration is a courtesy to observers. Even a successful <code>wait</code> releases the lock when it returns. It cannot reserve the next edit.</p><p>When Explorer asks for a turn, a separate manual reservation makes a new automated writer yield. The person still waits for the current writer to finish. The retry loop checks admission after obtaining the series lock and releases it if the reservation says to yield.</p><details class="answer"><summary>What if someone saves new contents over 16:00 without changing its name?</summary><p>The expected filename alone still matches. When the caller also supplied the digest, the preparation check can reject the altered bytes as base_moved with bytesChanged set. A change during the child’s own edit is checked again as base_modified.</p></details>
+<details class="sources"><summary>Check the source on GitHub</summary><ul><li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/lock.rs#L11-L84">crates/xllock/src/lock.rs, lines 11-84</a>The file handle owns the lock. After a failed attempt the loop sleeps for 100 ms or the time left to the deadline, whichever is shorter.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/run.rs#L164-L228">crates/xllock/src/run.rs, lines 164-228</a>Compare the automated and manual admission paths.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/run.rs#L239-L328">crates/xllock/src/run.rs, lines 239-328</a>Trace naming, expected base, open-file probes, duplicate detection and digest checks.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/activity.rs#L146-L168">crates/xllock/src/activity.rs, lines 146-168</a>A wait returns a name and notices, without a reservation.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/tests/run.rs#L250-L298">crates/xllock-cli/tests/run.rs, lines 250-298</a>Follow two concurrent editing children.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/tests/manual/activity.rs#L16-L58">crates/xllock-cli/tests/manual/activity.rs, lines 16-58</a>See the stale plan after a wait.</li>
+</ul></details></section>
+<section id="clock"><h2>What if the clock is behind?</h2>
+<p><code>Stamp::next_after</code> compares the local minute with the greatest existing stamp. If the clock is later, use it. Otherwise advance the newest stamp by one minute. The stamp fields are ordered year, month, day, hour, minute. The calendar increment handles midnight, leap years and the upper limit of the two-digit year.</p><div class="lab jsOnly" data-cases="[[&quot;First writer&quot;, [&quot;16:00&quot;, &quot;16:00&quot;, &quot;16:01&quot;], &quot;Advance the newest minute.&quot;, &quot;Equality is not enough. The new name must sort later.&quot;], [&quot;Second writer&quot;, [&quot;16:01&quot;, &quot;16:00&quot;, &quot;16:02&quot;], &quot;The clock is now behind the names.&quot;, &quot;The earlier publication remains the ordering boundary.&quot;], [&quot;Time passes&quot;, [&quot;16:00&quot;, &quot;16:05&quot;, &quot;16:05&quot;], &quot;Use the clock.&quot;, &quot;It already sorts later. There is no need to add another minute.&quot;], [&quot;New year&quot;, [&quot;261231_2359&quot;, &quot;261231_2359&quot;, &quot;270101_0000&quot;], &quot;Carry into January.&quot;, &quot;A filename containing 23:60 would violate the time format.&quot;], [&quot;Leap day&quot;, [&quot;280228_2359&quot;, &quot;280228_1010&quot;, &quot;280229_0000&quot;], &quot;February has another day.&quot;, &quot;In this notation 28 means 2028, so adding one minute reaches 29 February.&quot;], [&quot;Upper limit&quot;, [&quot;991231_2359&quot;, &quot;991231_2359&quot;, &quot;None&quot;], &quot;There is no later representable stamp.&quot;, &quot;The run stops. Wrapping to 00 would put the new version at the beginning of the sequence.&quot;]]" data-start="0"><h3>Choose the next filename</h3><p>Only the timestamp changes. The examples use the same local clock as the two-writer exercise unless a date is shown.</p><div class="controls" role="group" aria-label="Choose the next filename"><button type="button" aria-pressed="false">First writer</button><button type="button" aria-pressed="false">Second writer</button><button type="button" aria-pressed="false">Time passes</button><button type="button" aria-pressed="false">New year</button><button type="button" aria-pressed="false">Leap day</button><button type="button" aria-pressed="false">Upper limit</button></div><div class="readout" aria-live="polite" aria-atomic="true"><dl style="--cols:3"><div><dt>Newest</dt><dd></dd></div><div><dt>Local clock</dt><dd></dd></div><div><dt>Next output</dt><dd></dd></div></dl><p><strong></strong></p><p></p></div></div><p>For example, a clock reading of 16:05 can follow 16:00 directly. At 23:59 on 31 December 2026, the next minute becomes <code>270101_0000</code>. At the end of 2099 there is no next name. The CLI reports that it cannot form a later stamp.</p><p>The tradeoff is that a timestamp here provides an ordering guarantee among cooperating writers. It can be a poor measure of elapsed time. The run ledger stores a separate completion time.</p>
+<details class="sources"><summary>Check the source on GitHub</summary><ul><li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/stamp.rs#L11-L83">crates/xllock/src/stamp.rs, lines 11-83</a>Compare ordered fields with the calendar increment.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/stamp.rs#L121-L161">crates/xllock/src/stamp.rs, lines 121-161</a>Read rollover and same-minute tests.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/run.rs#L242-L271">crates/xllock/src/run.rs, lines 242-271</a>See how the newest member and the selected base contribute different parts of the output.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/ledger.rs#L51-L78">crates/xllock/src/ledger.rs, lines 51-78</a>Find finished_at and the timing fields.</li>
+</ul></details></section>
+<section id="publish"><h2>What happens after the editor saves?</h2>
+<p>The child writes beneath <code>.xllock/staging/{run id}/</code>. Other writers enumerating the series do not see a half-written member there. A normal file move to a new name can publish it without copying the workbook a second time into the visible folder.</p><figure><table class="matrix"><thead><tr><th scope="col">Observation</th><th scope="col">Decision</th><th scope="col">Why</th></tr></thead><tbody><tr><th scope="row">Child fails after saving</th><td data-k="Decision">Do not publish</td><td data-k="Why">A staged file alone says nothing about whether the edit finished.</td></tr><tr><th scope="row">Child succeeds, no output or bytes identical to base</th><td data-k="Decision">No new version</td><td data-k="Why">There is no different workbook to contribute.</td></tr><tr><th scope="row">Base changed or another member appeared</th><td data-k="Decision">Stop</td><td data-k="Why">The edit no longer describes the series examined at the start.</td></tr><tr><th scope="row">Destination is occupied</th><td data-k="Decision">Exclusive move fails</td><td data-k="Why">An existing version must survive.</td></tr><tr><th scope="row">Changed output and every guard passes</th><td data-k="Decision">Publish</td><td data-k="Why">Move the staged file and record the outcome.</td></tr></tbody></table><figcaption>The ledger’s output field can name a proposed output. Check the outcome before counting a publication.</figcaption></figure><p>The Explorer route adds a checkpoint. The C# launcher copies the saved working file, checks that the copy agrees with it, then asks the Rust manual process to publish that snapshot. The reply supplies the new base, digest and next output. Both locks stay held, so another writer cannot slip in between checkpoints. A later cancellation does not retract an earlier publication.</p><p>The ledger persists across restarts. The advisory lock ends when its handle closes. An audit compares the highest published name with later names outside the recorded set. The hook can remember already reported strays in a temporary cache. Neither can infer a cell change from an unchanged filename. Direct saves outside this protocol and writers on different computers remain outside its guarantee.</p><details class="answer"><summary>If a workbook appears in the folder after a run, did xllock necessarily put it there?</summary><p>No. Look for a published ledger entry. A higher, unrecorded filename is a reason to reconcile the history. Audit works from names and records, so it does not prove the bytes descend from a particular base.</p></details>
+<details class="sources"><summary>Check the source on GitHub</summary><ul><li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/run.rs#L416-L432">crates/xllock/src/run.rs, lines 416-432</a>Inspect the final member check.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/run.rs#L660-L745">crates/xllock/src/run.rs, lines 660-745</a>Find each child outcome, the exclusive rename and the ledger append.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/tests/run.rs#L586-L654">crates/xllock-cli/tests/run.rs, lines 586-654</a>See failed children, changed inputs, collisions and empty results.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/explorer/Launcher.cs#L182-L212">explorer/Launcher.cs, lines 182-212</a>Find the separate snapshot for a checkpoint.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/src/manual.rs#L97-L156">crates/xllock-cli/src/manual.rs, lines 97-156</a>Follow the checkpoint reply and the final close.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/tests/manual/checkpoint.rs#L97-L157">crates/xllock-cli/tests/manual/checkpoint.rs, lines 97-157</a>Check increasing names, repeated saves and retained locks.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock/src/audit.rs#L133-L157">crates/xllock/src/audit.rs, lines 133-157</a>The comparison uses the highest publication across joined histories.</li>
+<li><a href="https://github.com/cpaikr/xllock/blob/b24eb1d1663c3fdca06bfa16bfc6cb333be21198/crates/xllock-cli/src/hook.rs#L209-L225">crates/xllock-cli/src/hook.rs, lines 209-225</a>See how the hook suppresses previously seen names.</li>
+</ul></details></section></article></main>
+<footer><strong>xllock</strong><a href="#top">Back to the beginning</a></footer>
+</div>
+<script>
+document.querySelectorAll('[data-cases]').forEach(box=>{
+  const data=JSON.parse(box.dataset.cases), out=box.querySelector('.readout'), btns=[...box.querySelectorAll('button')];
+  function pick(i){
+    const [label,vals,title,note]=data[i];
+    btns.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+    out.querySelectorAll('dd').forEach((d,j)=>d.textContent=vals[j]);
+    out.querySelector('strong').textContent=title;
+    out.querySelector('p:last-child').textContent=note;
+  }
+  btns.forEach((b,j)=>b.addEventListener('click',()=>pick(j)));
+  pick(Number(box.dataset.start||0));
+});
+document.documentElement.classList.add('ready');
+const chapters=[...document.querySelectorAll('article section')],links=[...document.querySelectorAll('nav a')];
+function mark(){const current=chapters.filter(s=>s.getBoundingClientRect().top<innerHeight*.34).pop()||chapters[0];links.forEach(a=>a.hash==='#'+current.id?a.setAttribute('aria-current','location'):a.removeAttribute('aria-current'))}
+mark();addEventListener('scroll',mark,{passive:true});addEventListener('resize',mark);
+</script></body></html>
