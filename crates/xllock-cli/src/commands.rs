@@ -58,10 +58,17 @@ pub fn run(command: Command, started: Instant) -> Result<Output, Failure> {
         }
         Command::Audit(args) => {
             let root = args.root.unwrap_or_else(|| PathBuf::from("."));
-            let limits = Limits { max_depth: Limits::DEFAULT_DEPTH, deadline: None };
-            xllock::audit::audit(&root, limits).map(audit_json).map_err(|e| failure(&e))
+            let limits = Limits { max_depth: args.max_depth, deadline: None };
+            xllock::audit::audit(&root, limits).map(|a| audit_json(a, args.max_depth)).map_err(|e| failure(&e))
         }
         Command::Upgrade(args) => crate::upgrade::run(args.check),
+        Command::Cleanup { args, apply } => {
+            let root = args.root.unwrap_or_else(|| PathBuf::from("."));
+            let mut report = xllock::cleanup::inspect(&root, apply, args.max_depth).map_err(|e| failure(&e))?;
+            let mut warnings: Vec<_> = report.warnings.drain(..).map(Warning::from).collect();
+            warnings.extend(walk_warning(&report.issues));
+            Ok(Output { result: json!(report), warnings })
+        }
         Command::Hook => unreachable!("main runs hook outside the JSON contract"),
     }
 }
@@ -202,7 +209,17 @@ fn run_child(args: RunArgs, started: Instant) -> Result<Output, Failure> {
         .stderr(Stdio::from(std::io::stderr()));
     let exit = run_contained(&mut command, outer, [prepared.staged_path(), &prepared.base_path()]);
     let finished = prepared.finish(exit).map_err(|e| failure(&e))?;
-    Ok(run_json(finished))
+    let folder = finished.series.dir().to_owned();
+    let mut output = run_json(finished);
+    maintain(&folder, &mut output);
+    Ok(output)
+}
+
+pub(crate) fn maintain(folder: &Path, output: &mut Output) {
+    let (summary, notice, expiry) = xllock::cleanup::maintain(folder);
+    output.result["staging"] = json!(summary);
+    output.warnings.extend(expiry.into_iter().map(Warning::from));
+    output.warnings.extend(notice.map(Warning::from));
 }
 
 pub(crate) fn run_json(f: Finished) -> Output {
@@ -251,6 +268,7 @@ fn activity_json(s: &xllock::activity::Snapshot) -> Output {
 }
 
 fn status_json(s: Status) -> Output {
+    let staging = xllock::cleanup::summary(&s.staged);
     let newest = s.newest().file.clone();
     let ambiguous = if s.duplicates_of_newest.is_empty() {
         Value::Null
@@ -268,13 +286,18 @@ fn status_json(s: Status) -> Output {
         "openElsewhere": s.open.iter().map(|m| json!({"file": m.file, "owner": m.owner})).collect::<Vec<_>>(),
         "ambiguousLatest": ambiguous,
         "staged": s.staged.iter().map(|p| path(p)).collect::<Vec<_>>(),
+        "staging": staging,
         "unpublishedEdits": s.unpublished,
         "ledger": s.ledger,
     });
     Output { result, warnings: s.notices.into_iter().map(Warning::from).collect() }
 }
 
-fn audit_json(a: Audit) -> Output {
+fn walk_warning(issues: &[String]) -> Option<Warning> {
+    (!issues.is_empty()).then(|| Warning { code: "walk_incomplete", message: issues.join(" "), expiry: None })
+}
+
+fn audit_json(a: Audit, max_depth: usize) -> Output {
     let series: Vec<Value> = a
         .series
         .into_iter()
@@ -292,20 +315,7 @@ fn audit_json(a: Audit) -> Output {
             row
         })
         .collect();
-    let mut warnings = Vec::new();
-    if a.walk.truncated || a.walk.unreadable > 0 {
-        let mut causes = Vec::new();
-        if a.walk.truncated {
-            causes.push(format!("folders more than {} deep were not listed", Limits::DEFAULT_DEPTH));
-        }
-        if a.walk.unreadable > 0 {
-            causes.push(format!("{} folders could not be read", a.walk.unreadable));
-        }
-        warnings.push(Warning {
-            code: "walk_incomplete",
-            message: format!("{}; their series are not listed", causes.join(" and ")),
-        });
-    }
+    let warnings = walk_warning(&a.walk.scan_issues(max_depth)).into_iter().collect();
     Output { result: json!({"root": path(&a.root), "series": series}), warnings }
 }
 

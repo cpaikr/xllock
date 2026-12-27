@@ -1,6 +1,7 @@
 # Architecture
 
-**Status: 0.3.4 closes the hidden Excel a failed Explorer open leaves
+**Status: Staging cleanup and Explorer session diagnostics are implemented locally, unreleased.
+0.3.4 requests exit for a hidden, empty Excel after a failed open
 and lets Explorer edit a version marked read-only. 0.3.3 warns about
 Explorer edits that ended unpublished. [Checkpoints](#checkpoints)
 from F12 came in 0.3.2, folder-local suffix decisions in 0.3.0.**
@@ -252,8 +253,10 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    and transient file-handle gaps do not release the request. A changed
    destination stays where the person saved it. It joins the series only
    by the normal filename rule. The launcher cancels publication of the
-   intermediate copy. It also cancels unchanged copies. Unpublished
-   staging files remain recoverable, including unchanged copies. After
+   intermediate copy. An edit event with `cleanup: true` allows a confirmed
+   unchanged close to send `unchanged`. Older peers use `cancel`. The broker
+   never publishes on either message. It checks for a late save before
+   discarding an unchanged copy and warns if verification fails. After
    releasing the reservation on Save As, the launcher shows a three-second
    notice without activating the window. Setting Form.TopMost during
    creation activated the notice despite
@@ -358,7 +361,7 @@ therefore never talks to an older CLI. During a writable session:
    the same way, leaving the working copy. The launcher shows the reason
    and the copy's path.
 7. Closing compares the working copy with the latest checkpoint. Unchanged
-   cancels silently; changed publishes as before. The final envelope lists
+   uses the unchanged close protocol. Changed publishes as before. The final envelope lists
    `checkpoints`. Losing the pipe abandons as before; published checkpoints
    stay.
 
@@ -459,8 +462,9 @@ series is an invalid invocation (exit status 2). Then, in order:
    nothing and succeeds; a staged output with a process the command started
    still running is `publish_failed` without being hashed. Otherwise hold
    the staged file with delete sharing only while hashing and moving it.
-   Empty or unreadable output fails. An identical copy stays in staging
-   with `published: false` and `unchanged_output`. Hash the base through a
+   Empty or unreadable output fails. Identical output returns
+   `published: false` and `unchanged_output`. After recording that result
+   the broker rechecks the copy and base for safe disposal. Hash the base through a
    retained exclusive handle. When that fails, a readable unchanged base
    still blocks publication. Hold all other members exclusively too,
    checking their last-write times against preparation and listing the
@@ -524,9 +528,7 @@ invocation by `run` and `status`.
   killed run and is ignored. In the instant after a new holder takes the
   lock and before it writes its own record, a killed run's leftover record
   can be read as the holder's.
-- **Staging.** `.xllock/staging/<run id>/`, one folder per run. xllock never
-  deletes a staged workbook; `status` lists the ones failed runs left
-  behind.
+- **Staging.** `.xllock/staging/<run id>/`, one folder per run. See [staging cleanup](#staging-cleanup).
 - **Ledger.** `.xllock/<family>.jsonl` retains the original append order.
   Status filters run entries by the output name under the active rule.
   A ledger makes its series *managed* for `audit` and `hook`.
@@ -585,6 +587,62 @@ invocation by `run` and `status`.
 The files sit beside the workbook, not under a per-user data directory,
 because agent harnesses sandbox or virtualize those directories differently
 and two harnesses would then not see the same lock.
+
+## Staging cleanup
+
+An admitted session can discard a completed unchanged copy under the
+existing locks. The survivor is its current base, including a published
+checkpoint. The launcher must confirm closure. A mismatch on
+`unchanged` uses abandonment handling and returns `staging_unverified`.
+Neither `cancel` nor disconnect discards the copy on close. A later
+maintenance pass can expire it.
+
+After successful `run`, `closed` or `unchanged`, release the editing locks
+before a best-effort local maintenance pass. Check the 50 ms soft deadline
+between entries, ledger records and hash chunks. An individual I/O call
+can exceed it. Vary the start across processes. No scheduler, cache of
+workbook hashes or recursive walk runs on the edit path. `result.staging`
+summarizes the pass. The empty `.xllock/staging-review` marker throttles
+`staging_review` to once per folder per week. Read-only `status` summarizes
+inactive series copies by size and file age without updating the marker.
+
+`cleanup [--root DIR] [--max-depth N|unlimited] [--apply]` uses the audit tree walk, including
+folders without ledgers. Preview writes nothing. Apply and automatic
+cleanup independently pin grouping, take the writer lock without waiting
+and check for a manual reservation. Inspect only identifiable single-file
+run directories. Skip busy, ambiguous or unreadable cases. Remove empty
+directories nonrecursively on session completion or after disposal.
+Leave unattributable empty directories alone.
+
+There are two grounds for removal.
+
+- **Verified duplicate.** No age minimum. Require a matching run record,
+  expected output digest and no manual recovery protection. Open a regular
+  same-series member outside staging exclusively. Both SHA-256 digests must
+  match the expected bytes. Hold the survivor until the staged handle closes.
+- **Expired copy** (`expired`). Even a unique draft or identifiable legacy
+  copy without a ledger record can expire. Require 14 days since the latest
+  of run directory creation, file creation, last write and recorded finish
+  when available. Also require 14 days since the folder's first maintenance
+  or apply under this policy, tracked by `.xllock/staging-retention-v1`.
+  This migration grace period applies only to expiration.
+
+At seven days, maintenance or apply warns about unresolved Explorer edits
+with `staging_expiry` and the recovery path. Allow at least seven more days
+before expiration, measured from the modification time of
+`.xllock/staging-warning-<runId>`. Record the warning only after flushing
+stdout. For manual sessions, the launcher also signals warning support
+with `XLLOCK_EXPLORER_EXPIRY=1` in the broker environment. Older launchers
+cannot start the countdown. Delivery to the caller cannot establish
+that a person saw it.
+The existing `unpublished_edit` warning remains immediate. Preview and
+`status` start neither clock.
+
+Pin the local staging directories against renames. Open the staged file
+exclusively and reject redirection and multiple links. `xllock-file`
+isolates the Windows handle calls for link count and delete disposition.
+Mark the verified staged handle for deletion. Never delete a workbook by
+path. The supported environment remains trusted local folders on one machine.
 
 ## What the lock does not cover
 
@@ -663,7 +721,7 @@ ledger checks are skipped for it. It can fail with `no_series`,
 
 ## `xllock audit`
 
-`xllock audit [--root <dir>]` (default: the current folder) lists every
+`xllock audit [--root <dir>] [--max-depth N|unlimited]` lists every
 managed series under the root and, for each, the members saved outside
 xllock. A series is managed when its folder has a ledger,
 `.xllock/<family>.jsonl`. A member is *unrecorded* when it sorts after the
@@ -674,11 +732,15 @@ the versions before xllock's first output were all made without it. Names
 only: `audit` never opens or hashes a workbook, reads whole ledgers, and
 writes nothing.
 
-The walk is breadth first and bounded: it does not enter `.git`, `.tmp`, or
+The breadth-first walk starts at depth zero in the selected root (the
+current folder by default). Both `audit` and `cleanup` default to 12 levels
+below it. `--max-depth 0` lists only the root. `--max-depth unlimited`
+removes the depth limit. The hook retains its fixed limits.
+The walk does not enter `.git`, `.tmp`, or
 any other dot-folder (it only looks for `.xllock`), `node_modules`,
-`target`, or `AppData`, follows no link or junction, and lists folders at
-most 12 below the root. A folder it cannot list, or one past the depth
-limit, is passed over with a `walk_incomplete` warning. `AppData` is
+`target`, or `AppData`, and follows no link or junction.
+`walk_incomplete` distinguishes depth truncation from read errors and
+suggests `--max-depth unlimited` only for depth truncation. `AppData` is
 skipped because no series is managed there and, when the root is a user
 profile, it holds most of the folders. A root that is not an existing
 folder is an invalid invocation (`details.root`).
@@ -887,11 +949,13 @@ stderr with exit status 2 when it reports.
 
 - After `child_failed`, `base_modified`, or `publish_failed` the lock is
   already released and any staged output is left in place, with its path in
-  `details.staged`. xllock never deletes a workbook.
+  `details.staged`. [Staging cleanup](#staging-cleanup) can later remove
+  verified duplicates and expired drafts.
 - A successful `run` returns `series`, `runId`, `holder`, `message`, `base`
   (`file`, `path`, `sha256`), `output` (`file`, `path`, `published`,
   `sha256`), `child.exitCode`, and `waitedMs`. Warnings are
-  `unrecorded_newest`, `unpublished_edit`, `unchanged_output`, `newer_version_exists`,
+  `unrecorded_newest`, `unpublished_edit`, `unchanged_output`, `staging_review`,
+  `staging_expiry`, `staging_unverified`, `newer_version_exists`,
   and `ledger_not_written`. A
   failure always has `warnings: []`, as in `xldif`, so a warning found
   before a failing step is not reported.

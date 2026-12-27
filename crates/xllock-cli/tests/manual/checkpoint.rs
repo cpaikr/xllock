@@ -78,7 +78,7 @@ fn checkpoints_continue_the_edit_and_close_publishes_only_later_changes() {
             assert_eq!(w.read("Lead_991201_0902.xlsx"), "start+A+B");
             assert_eq!(published(&ledger), ["Lead_991201_0901.xlsx", "Lead_991201_0902.xlsx"]);
         } else {
-            // No duplicate version; the unchanged working copy stays in staging.
+            // No duplicate version. The verified working copy can now go.
             assert_eq!(w.files(), [BASE, "Lead_991201_0901.xlsx"]);
             assert!(done.json["warnings"].as_array().unwrap().iter().any(|x| x["code"] == "unchanged_output"));
             assert_eq!(published(&ledger), ["Lead_991201_0901.xlsx"]);
@@ -108,7 +108,7 @@ fn checkpoints_in_one_minute_get_increasing_names_and_repeats_publish_nothing() 
         if reply["published"] == true {
             names.push(reply["output"]["file"].as_str().unwrap().to_owned());
         } else {
-            // The repeat equals the base; its copy stays, nothing moves.
+            // The repeat equals the base. No new version is published.
             assert!(reply["error"].is_null(), "{reply}");
             assert_eq!(reply["base"], turn["base"]);
             assert!(reply["warnings"].as_array().unwrap().iter().any(|x| x["code"] == "unchanged_output"));

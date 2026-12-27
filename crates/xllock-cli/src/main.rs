@@ -24,10 +24,10 @@ use crate::envelope::{Envelope, Failure};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn write_stdout(text: &str) {
+fn write_stdout(text: &str) -> bool {
     let mut out = std::io::stdout().lock();
     // A closed pipe leaves nothing useful to report.
-    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    out.write_all(text.as_bytes()).and_then(|()| out.flush()).is_ok()
 }
 
 fn command_name(argv: &[String]) -> String {
@@ -117,7 +117,16 @@ fn main() -> ExitCode {
     let name = cli.command.name();
     match guarded(|| commands::run(cli.command, started)) {
         Ok(output) => {
-            write_stdout(&Envelope::success(name, output.result, &output.warnings).render(cli.pretty));
+            let document = Envelope::success(name, output.result, &output.warnings).render(cli.pretty);
+            // Older launchers silently ignore unknown warnings. Neither
+            // those clients nor a broken pipe can start the countdown.
+            if write_stdout(&document)
+                && (name != "manual" || std::env::var("XLLOCK_EXPLORER_EXPIRY").as_deref() == Ok("1"))
+            {
+                for warning in output.warnings.iter().filter_map(|w| w.expiry.as_ref()) {
+                    warning.delivered();
+                }
+            }
             ExitCode::SUCCESS
         }
         Err(failure) => {

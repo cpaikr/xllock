@@ -15,11 +15,26 @@ pub const CONTRACT_VERSION: &str = "1";
 pub struct Warning {
     pub code: &'static str,
     pub message: String,
+    #[serde(skip)]
+    pub expiry: Option<xllock::cleanup::ExpiryWarning>,
 }
 
 impl From<xllock::Notice> for Warning {
     fn from(n: xllock::Notice) -> Self {
-        Self { code: n.code, message: n.message }
+        Self { code: n.code, message: n.message, expiry: None }
+    }
+}
+
+impl From<xllock::cleanup::ExpiryWarning> for Warning {
+    fn from(warning: xllock::cleanup::ExpiryWarning) -> Self {
+        Self {
+            code: "staging_expiry",
+            message: format!(
+                "An unpublished Excel edit may be permanently deleted in seven days or later. Copy it outside .xllock to keep it.\n{}",
+                warning.path.display()
+            ),
+            expiry: Some(warning),
+        }
     }
 }
 

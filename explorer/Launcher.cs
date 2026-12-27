@@ -31,6 +31,8 @@ internal sealed class Launcher : IDisposable
         public string @base { get; set; }
         public string staged { get; set; }
         public string sha256 { get; set; }
+        // Older brokers only accept cancel for an unchanged close.
+        public bool cleanup { get; set; }
         // Where the next checkpoint copy goes. Changes after each request.
         public string checkpoint { get; set; }
     }
@@ -87,7 +89,7 @@ internal sealed class Launcher : IDisposable
         void Ordinary(string path);
         // checkpoints is null for read-only opens.
         string Open(string selected, string basis, string path, bool readOnly, Checkpoints checkpoints = null);
-        void SavedAs();
+        void Notify(string text);
         void Warn(string text);
     }
 
@@ -100,12 +102,16 @@ internal sealed class Launcher : IDisposable
     {
         if (dir == null) dir = AppDomain.CurrentDomain.BaseDirectory;
         cliDirectory = dir;
-        broker = Process.Start(new ProcessStartInfo(Path.Combine(dir, "xllock.exe"),
+        var start = new ProcessStartInfo(Path.Combine(dir, "xllock.exe"),
             "manual --require-series-rules --checkpoints --series \"" + path + "\"") {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-        });
+        };
+        // Older launchers ignore expiry warnings. Signal support without
+        // adding an argument that would break an older broker.
+        start.EnvironmentVariables["XLLOCK_EXPLORER_EXPIRY"] = "1";
+        broker = Process.Start(start);
         response = broker.StandardOutput.ReadToEndAsync();
     }
 
@@ -144,7 +150,7 @@ internal sealed class Launcher : IDisposable
                 default: throw new IOException("xllock을 확인하세요. 실행기와 호환되는 버전이 필요합니다.\n" + reply.error.message);
             }
         }
-        WarnAbout(reply.warnings, ui);
+        WarnAbout(reply.warnings, ui, true);
         return reply.result;
     }
 
@@ -155,12 +161,16 @@ internal sealed class Launcher : IDisposable
         return "xllock을 확인하세요. 실행기와 호환되는 버전이 필요합니다.\n" + error.message + "\n";
     }
 
-    static void WarnAbout(Failure[] warnings, IDesktop ui)
+    static void WarnAbout(Failure[] warnings, IDesktop ui, bool completed = false)
     {
         if (warnings == null) return;
         foreach (Failure warning in warnings)
-            if (warning.code == "ledger_not_written" || warning.code == "newer_version_exists")
+            if (warning.code == "ledger_not_written" || warning.code == "newer_version_exists" || warning.code == "staging_unverified")
                 ui.Warn("저장 결과를 확인하세요.\n" + warning.message);
+            else if (completed && warning.code == "staging_expiry")
+                ui.Warn("아직 게시하지 않은 작업 사본이 7일 후부터 영구 삭제될 수 있습니다.\n필요한 사본은 .xllock 폴더 밖에 복사해 두세요.\n\n" + warning.message);
+            else if (completed && warning.code == "staging_review")
+                ui.Notify(warning.message);
     }
 
     // Publishes the saved working copy as the next version while Excel keeps
@@ -271,12 +281,16 @@ internal sealed class Launcher : IDisposable
             if (!String.Equals(lastPath, turn.staged, StringComparison.OrdinalIgnoreCase))
             {
                 DisposeRequest();
-                ui.SavedAs();
+                ui.Notify("다른 이름으로 저장했습니다.\n기존 작업 사본은 새 버전으로 등록하지 않았습니다.");
                 return;
             }
             if (Unchanged(turn))
             {
-                DisposeRequest();
+                if (!turn.cleanup) { DisposeRequest(); return; }
+                // Only a confirmed close at the original working path reaches here.
+                // The broker still has to verify both files under its locks.
+                broker.StandardInput.WriteLine("unchanged");
+                Complete(ui);
                 return;
             }
             broker.StandardInput.WriteLine("closed");

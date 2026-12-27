@@ -88,7 +88,7 @@ pub fn run(path: &Path) -> Result<Output, Failure> {
             }
         }
     };
-    edit(prepared, &rx)
+    edit(prepared, &rx, request)
 }
 
 /// The edit turn: the launcher reports `checkpoint` any number of times,
@@ -97,12 +97,13 @@ pub fn run(path: &Path) -> Result<Output, Failure> {
 /// editing. Anything else publishes nothing more; checkpoints already
 /// published stay. `cancel` means the launcher knows nothing is left to
 /// publish. A lost pipe does not, so a changed working copy is recorded.
-fn edit(mut prepared: Prepared, rx: &mpsc::Receiver<String>) -> Result<Output, Failure> {
+fn edit(mut prepared: Prepared, rx: &mpsc::Receiver<String>, reservation: Manual) -> Result<Output, Failure> {
+    let folder = prepared.series().dir().to_owned();
     let mut started = Instant::now();
     let mut published = Vec::new();
     let next = prepared.prepare_checkpoint().map_err(|e| failure(&e))?;
     event(&json!({
-        "event":"edit", "base":prepared.base_path(), "sha256":prepared.base_digest(),
+        "event":"edit", "cleanup":true, "base":prepared.base_path(), "sha256":prepared.base_digest(),
         "staged":prepared.staged_path(), "output":prepared.output_path(), "checkpoint":next
     }))?;
     loop {
@@ -143,8 +144,19 @@ fn edit(mut prepared: Prepared, rx: &mpsc::Receiver<String>) -> Result<Output, F
                     return Ok(lost(prepared, started.elapsed(), &published));
                 }
             }
+            Ok("unchanged") => {
+                remove_pending(&prepared);
+                let mut output = cancelled_after(&published);
+                output.warnings = prepared.unchanged(started.elapsed()).into_iter().map(Warning::from).collect();
+                drop(reservation);
+                crate::commands::maintain(&folder, &mut output);
+                return Ok(output);
+            }
             Ok("cancel") => {
                 remove_pending(&prepared);
+                if let Some(dir) = prepared.staged_path().parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
                 return Ok(cancelled_after(&published));
             }
             _ => return Ok(lost(prepared, started.elapsed(), &published)),
@@ -152,6 +164,8 @@ fn edit(mut prepared: Prepared, rx: &mpsc::Receiver<String>) -> Result<Output, F
     }
     let end = ChildEnd { exit: Ok(0), child: started.elapsed(), still_running: vec![] };
     let mut output = prepared.finish(end).map(run_json).map_err(|e| failure(&e))?;
+    drop(reservation);
+    crate::commands::maintain(&folder, &mut output);
     output.result["checkpoints"] = json!(published);
     Ok(output)
 }

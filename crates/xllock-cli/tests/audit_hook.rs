@@ -263,6 +263,18 @@ fn the_walk_skips_tool_folders_and_stops_twelve_folders_deep() {
     let folders: Vec<String> = audited(&w).into_iter().map(|s| s.0).collect();
     assert_eq!(folders, ["deal", deep12.as_str()]);
 
+    assert!(json["warnings"][0]["message"].as_str().unwrap().contains("--max-depth unlimited"));
+    for (depth, count, partial) in [("0", 0, true), ("1", 1, true), ("13", 3, false), ("unlimited", 3, false)] {
+        let (code, result) = audit(&["--root", w.root().to_str().unwrap(), "--max-depth", depth]);
+        assert_eq!(code, 0, "{result}");
+        assert_eq!(result["result"]["series"].as_array().unwrap().len(), count);
+        let warnings = result["warnings"].as_array().unwrap();
+        assert_eq!(warnings.is_empty(), !partial);
+        if partial {
+            assert!(warnings[0]["message"].as_str().unwrap().contains(&format!("depth of {depth}.")));
+        }
+    }
+
     // The hook walks the same way: a stray in a skipped or too-deep folder
     // is never reported.
     w.hook(&[]).clean();

@@ -1,0 +1,17 @@
+[package]
+name = "xllock-file"
+description = "Windows operations on already-open file handles for xllock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+windows-sys.workspace = true
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

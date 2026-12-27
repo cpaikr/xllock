@@ -455,13 +455,18 @@ impl Prepared {
     /// Steps 7-8 of `run`: given how the child ended, publish the staged
     /// output only when the child exited zero, the base is unchanged, the
     /// output exists, and nothing the child started is still running; then
-    /// append to the ledger and release the lock. A staged output that is
-    /// not published stays where it is.
+    /// append to the ledger and release the lock. Keep failed outputs.
+    /// A verified unchanged copy may be discarded before unlocking.
     pub fn finish(mut self, child: ChildEnd) -> Result<Finished, Error> {
         let changed = self.drop_changed_resolutions();
         let staged = self.record.staged.clone();
         let run_id = self.record.run_id.clone();
         let attempt = self.publish(&staged, &run_id, child, true);
+        // A failed spawn may have left an empty directory. A surviving
+        // writer may still need its destination, so leave uncertain exits alone.
+        if matches!(attempt.result, Err(Error::ChildFailed { child: ChildFailure::NotStarted { .. }, .. })) {
+            let _ = std::fs::remove_dir(self.series.staging_dir().join(&run_id));
+        }
         if let Some(pending) = self.pending_checkpoint_dir() {
             let _ = std::fs::remove_dir(pending); // only when the launcher left it empty
         }
@@ -474,6 +479,21 @@ impl Prepared {
         kept.extend(notices);
         kept.extend(unpublished_notices(&changed));
         Ok(Finished { series, record, base_digest, publication, waited, notices: kept })
+    }
+
+    /// The launcher confirmed an unchanged close. Never publish if its
+    /// observation is stale. Preserve and report any late save instead.
+    pub fn unchanged(self, edited: Duration) -> Vec<Notice> {
+        if crate::cleanup::discard_current(self.staged_path(), &self.base_path(), self.base_digest) {
+            return vec![];
+        }
+        let path = self.staged_path().to_owned();
+        let mut notices = self.abandon(edited);
+        notices.push(Notice {
+            code: "staging_unverified",
+            message: format!("Could not confirm the unchanged copy at {}. Check it before continuing.", path.display()),
+        });
+        notices
     }
 
     /// Ends an Explorer edit whose close the launcher never confirmed, and
@@ -764,9 +784,15 @@ impl Prepared {
     fn notices_for(&self, attempt: &Attempt) -> Vec<Notice> {
         let mut notices = Vec::new();
         if matches!(attempt.result, Ok(Publication::NoOutput)) && attempt.output_sha256 == Some(self.base_digest) {
+            let removed = attempt.recorded.is_ok()
+                && crate::cleanup::discard_current(&attempt.staged, &self.base_path(), self.base_digest);
             notices.push(Notice {
                 code: "unchanged_output",
-                message: format!("unchanged copy left at {}", attempt.staged.display()),
+                message: if removed {
+                    "unchanged staging copy removed after verifying the base".into()
+                } else {
+                    format!("unchanged copy left at {}", attempt.staged.display())
+                },
             });
         }
         if !attempt.newer.is_empty() {

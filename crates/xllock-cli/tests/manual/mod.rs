@@ -3,6 +3,7 @@ use std::io::{BufRead as _, BufReader, Write as _};
 
 mod activity;
 mod checkpoint;
+mod cleanup;
 mod indicator;
 mod series;
 mod unpublished;

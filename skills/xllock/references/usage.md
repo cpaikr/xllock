@@ -139,6 +139,17 @@ A success can carry `warnings[]`; pass them on.
   again while the run worked. It says nothing about your own output: read
   `output.published`.
 - `unchanged_output`: the staged file equals the base. Nothing published.
+  A verified duplicate may already have been removed.
+- `staging_review`: inspect the folder with `cleanup --root <dir>`. Read
+  `result.items` and `incomplete`. The default preview writes nothing.
+  Report affected paths and expiration warnings promptly. Inactive
+  drafts can expire after 14 days even if no other copy exists.
+  Never use `--apply` without explicit authorization.
+- `staging_expiry`: immediately relay the recovery path and deletion risk
+  to the user. Unresolved Explorer edits get at least seven days after
+  the first expiration warning, even when an agent receives it.
+- `staging_unverified`: an unchanged close could not be confirmed. Keep
+  the working copy and check for a late save.
 - `newer_version_exists`: another file appeared around the final move.
   Your output was published. Tell the user and compare before continuing.
 - `ledger_not_written`: the output is published but the run was not
@@ -152,6 +163,11 @@ A series is managed once its folder has a ledger, `.xllock/<series>.jsonl`,
 which `xllock run` writes. A version that sorts after the ledger's last
 published output and that the ledger did not publish was saved outside
 xllock. Names only; no workbook is opened.
+
+Both `audit` and `cleanup` default to 12 levels below the root. Pass
+`--max-depth 0` for the root alone or a nonnegative integer for a custom
+limit. If `walk_incomplete` reports a depth cutoff, use
+`--max-depth unlimited` for a full preview within the requested scope.
 
 - `xllock audit [--root <dir>]` lists every managed series under the folder
   (default: the current one) with `lastPublished` and `unrecorded`.

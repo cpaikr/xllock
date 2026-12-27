@@ -16,6 +16,10 @@ internal sealed class UiTests : Launcher.IDesktop
     string mode;
     int opens;
     int saveAsNotices;
+    int reviewNotices;
+    string expiryDraft;
+    int expiryNotices;
+    string workingCopy;
     Action<string> viewing;
     Process waiter;
     string choiceFile, otherFile;
@@ -113,6 +117,7 @@ internal sealed class UiTests : Launcher.IDesktop
 
     public string Open(string selection, string basis, string path, bool readOnly, Launcher.Checkpoints checkpoints = null)
     {
+        if (!readOnly) workingCopy = path;
         Check(readOnly == (checkpoints == null));
         if (mode == "group")
         {
@@ -147,9 +152,9 @@ internal sealed class UiTests : Launcher.IDesktop
         using (var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
             Check(reader.ReadToEnd() == "v2");
         if (mode == "unavailable") throw new IOException("Excel unavailable");
-        if (mode == "saveAs")
+        if (mode == "saveAs" || mode == "saveAsUnchanged")
         {
-            File.AppendAllText(path, "+draft");
+            if (mode == "saveAs") File.AppendAllText(path, "+draft");
             string separate = Path.Combine(dir, "separate.xlsm");
             File.WriteAllText(separate, "separate");
             return separate;
@@ -180,9 +185,24 @@ internal sealed class UiTests : Launcher.IDesktop
         return path;
     }
 
-    public void Warn(string text) { throw new Exception("Unexpected warning: " + text); }
+    public void Warn(string text)
+    {
+        if (mode != "noSave" || expiryDraft == null || !text.Contains(expiryDraft) || !text.Contains("7일"))
+            throw new Exception("Unexpected warning: " + text);
+        expiryNotices++;
+    }
 
-    public void SavedAs() { saveAsNotices++; }
+    public void Notify(string text)
+    {
+        if (mode == "noSave")
+        {
+            Check(!String.IsNullOrWhiteSpace(text));
+            reviewNotices++;
+            return;
+        }
+        Check(mode.StartsWith("saveAs") && text.Contains("다른 이름으로 저장"));
+        saveAsNotices++;
+    }
 
     public Series.Choice Group(string path, Series group)
     {
@@ -236,6 +256,33 @@ internal sealed class UiTests : Launcher.IDesktop
         }
     }
 
+    void CheckReview()
+    {
+        // One unresolved edit gets a modal warning in addition to the
+        // weekly reminder. Only a capable launcher can start its countdown.
+        string run = Path.Combine(dir, ".xllock", "staging", "20261201-120000-000-1000");
+        Directory.CreateDirectory(run);
+        expiryDraft = Path.Combine(run, "가상_261201_1202.xlsm");
+        File.WriteAllText(expiryDraft, "draft");
+        DateTime old = DateTime.UtcNow.AddDays(-8);
+        Directory.SetCreationTimeUtc(run, old);
+        File.SetCreationTimeUtc(expiryDraft, old);
+        File.SetLastWriteTimeUtc(expiryDraft, old);
+        var entry = new {
+            runId = Path.GetFileName(run), pid = 1000, holder = "Explorer",
+            @base = Path.GetFileName(latest), baseSha256 = new string('0', 64),
+            output = Path.GetFileName(expiryDraft), unpublishedEdit = Path.GetFileName(expiryDraft),
+            outcome = "abandoned", finishedAt = old.ToString("o")
+        };
+        File.AppendAllText(Path.Combine(dir, ".xllock", "가상.xlsm.jsonl"),
+            new JavaScriptSerializer().Serialize(entry) + "\n");
+        Exercise("noSave");
+        Check(reviewNotices == 1 && expiryNotices == 1);
+        Check(File.Exists(Path.Combine(dir, ".xllock", "staging-warning-" + entry.runId)));
+        Exercise("noSave");
+        Check(reviewNotices == 1 && expiryNotices == 1 && File.Exists(expiryDraft));
+    }
+
     void Exercise(string action)
     {
         mode = action;
@@ -253,8 +300,14 @@ internal sealed class UiTests : Launcher.IDesktop
         }
         File.SetAttributes(latest, FileAttributes.Normal);
         Check(opens == (action == "cancel" || action == "oldCancel" ? 0 : 1));
-        Check(saveAsNotices == (action == "saveAs" ? 1 : 0));
-        if (action == "saveAs") Check(File.ReadAllText(Path.Combine(dir, "separate.xlsm")) == "separate");
+        Check(saveAsNotices == (action.StartsWith("saveAs") ? 1 : 0));
+        if (action.StartsWith("saveAs"))
+        {
+            Check(File.ReadAllText(Path.Combine(dir, "separate.xlsm")) == "separate");
+            Check(File.ReadAllText(workingCopy) == (action == "saveAs" ? "v2+draft" : "v2"));
+        }
+        if (action == "unavailable") Check(File.ReadAllText(workingCopy) == "v2");
+        if (action == "noSave" || action == "checkpoint") Check(!File.Exists(workingCopy));
         Check(File.ReadAllText(latest) == "v2" && File.ReadAllText(selected) == "v1");
         var versions = Directory.GetFiles(dir,"가상_*.xlsm");
         Check(versions.Length == (action == "wait" ? 3 : action == "checkpoint" ? 4 : action == "checkpointMore" ? 5 : 2));
@@ -672,9 +725,10 @@ internal sealed class UiTests : Launcher.IDesktop
             Check(!test.EnableEvents && test.AutomationSecurity == 3);
             test.ExploreRoutes();
             test.Routes();
-            foreach (var action in new[] { "noSave", "unavailable", "cancel", "read", "saveAs", "checkpoint", "checkpointMore",
-                    "current", "oldRead", "oldEdit", "oldCancel", "busyRead" })
+            foreach (var action in new[] { "noSave", "unavailable", "cancel", "read", "saveAs", "saveAsUnchanged",
+                    "checkpoint", "checkpointMore", "current", "oldRead", "oldEdit", "oldCancel", "busyRead" })
                 test.Exercise(action);
+            test.CheckReview();
             test.Explore(test.latest, () => test.Exercise("wait"));
             test.CheckGroups();
             Console.WriteLine("Launcher, lock-free viewing, Korean UI, Excel mode, Save As and handoff checks passed.");

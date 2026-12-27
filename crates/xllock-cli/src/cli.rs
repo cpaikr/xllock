@@ -31,7 +31,8 @@ Output:
   io_error, internal_error, and for upgrade the codes in xllock upgrade --help.
   --pretty indents JSON. Help and --version are plain text.
 
-xllock never starts Excel and never parses, modifies, or deletes a workbook.
+xllock never starts Excel, edits workbook contents or deletes a series member.
+Staging drafts can expire after 14 days. See xllock cleanup --help.
 Only xllock upgrade uses the network.";
 
 const RUN_AFTER: &str = "\
@@ -49,8 +50,9 @@ The command's stdout and stderr go to xllock's stderr. When it exits zero,
 the base is unchanged, the series is still closed and unchanged, and the
 command saved XLLOCK_OUTPUT, xllock moves the file into
 the series under the next version's name, never over an existing file.
-Otherwise nothing is published and a saved file stays in staging. The
-command and everything it starts are killed if xllock is killed.";
+Failed saves in staging can expire after 14 days, even if unique.
+Verified duplicates can be discarded immediately. See cleanup --help.
+The command and everything it starts are killed if xllock is killed.";
 
 const AUDIT_AFTER: &str = "\
 Walks the folder (default: the current one) for managed series: those whose
@@ -58,8 +60,8 @@ folder has a ledger, .xllock/<series>.jsonl. For each it lists the versions
 that sort after the ledger's last published output and that the ledger did
 not publish: versions saved outside xllock. Names only; no workbook is opened.
 A series whose ledger published nothing has none. The walk skips dot-folders
-(but reads .xllock), node_modules, target, and AppData, follows no links, and stops 12
-folders deep; a warning walk_incomplete says when it left folders out.";
+(but reads .xllock), node_modules, target, and AppData. It follows no links.
+A walk_incomplete warning reports folders skipped due to depth or read errors.";
 
 const HOOK_AFTER: &str = "\
 For a hook that runs after every shell command, in any agent harness. Not
@@ -136,6 +138,21 @@ pub enum Command {
     /// xllock.
     #[command(after_help = AUDIT_AFTER)]
     Audit(AuditArgs),
+    /// Preview staging under a folder. Only --apply changes files during this command.
+    #[command(after_help = "Successful edits also check staging in the workbook folder.
+Verified duplicates can be removed immediately. Inactive drafts, even
+unique ones, can expire 14 days after creation, last write or recorded
+finish, whichever is latest. The first maintenance or --apply in a folder
+starts a 14-day grace period for age-based removal. Unresolved Explorer
+edits also get at least seven days after an expiration warning.
+Copy needed drafts outside .xllock. Published versions never expire.")]
+    Cleanup {
+        #[command(flatten)]
+        args: AuditArgs,
+        /// Recheck the tree and permanently remove verified duplicates and expired drafts.
+        #[arg(long)]
+        apply: bool,
+    },
     /// For a post-command hook: report new versions saved outside xllock
     /// under the current folder, on stderr. Not JSON.
     #[command(after_help = HOOK_AFTER)]
@@ -155,6 +172,7 @@ impl Command {
             Self::Wait(_) => "wait",
             Self::Activity(_) => "activity",
             Self::Audit(_) => "audit",
+            Self::Cleanup { .. } => "cleanup",
             Self::Hook => "hook",
             Self::Upgrade(_) => "upgrade",
         }
@@ -272,6 +290,16 @@ pub struct AuditArgs {
     /// The folder to walk; the current one when omitted.
     #[arg(long, value_name = "DIR")]
     pub root: Option<PathBuf>,
+    /// Levels below the root. Use 0 for the root alone or unlimited for all levels.
+    #[arg(long, value_name = "N|unlimited", default_value_t = xllock::audit::Limits::DEFAULT_DEPTH, value_parser = parse_depth)]
+    pub max_depth: usize,
+}
+
+fn parse_depth(value: &str) -> Result<usize, &'static str> {
+    if value == "unlimited" {
+        return Ok(usize::MAX);
+    }
+    value.parse().map_err(|_| "expected a nonnegative integer or 'unlimited'")
 }
 
 #[derive(Debug, Args)]
