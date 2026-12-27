@@ -220,6 +220,14 @@ keeps the latest failure with its timestamp in
 `%LOCALAPPDATA%\xllock\excel-open-error.log` when writable. It omits
 workbook names, paths and Excel's message text.
 
+To identify an Excel process that stays open, Explorer records its process
+ID and creation time when it starts a fresh editing or read-only session.
+It keeps up to 128 recent [session snapshots](ARCHITECTURE.md#excel-session-diagnostics)
+in `%LOCALAPPDATA%\xllock\excel-sessions\` when writable. These local records
+omit workbook names, paths and error messages. A confirmed close applies
+only to the tracked workbook. Other workbooks in that Excel instance may
+still have unsaved changes. Missing records leave the origin unknown.
+
 If publication fails, **keep the working copy**. Find it by its reported
 path, `status`'s `staged` list or **xllock 작업 현황 > 작업 사본 폴더 열기**.
 The folder contains copies for all series there. Compare the relevant

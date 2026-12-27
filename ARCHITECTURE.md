@@ -270,6 +270,39 @@ UTF-8 pipe protocol. It still prints one final contract envelope on stdout.
    A killed broker cannot stop a surviving Excel, whose normal working
    file is isolated from the series. Compare any surviving edits manually.
 
+### Excel session diagnostics
+
+[ExcelDiagnostics](explorer/ExcelDiagnostics.cs) records a fresh COM
+instance after the launcher verifies its PID, visibility and user control.
+Ordinary shell opens, the CLI and automation started by a child do not
+write these records. Failures before verification have no process record.
+The launcher writes a UTF-8 JSON snapshot by same-directory replacement
+under `%LOCALAPPDATA%\xllock\excel-sessions\<excelPid>-<excelStartFileTime>.json`.
+On insertion it tries to retain the 128 most recently updated snapshots
+and remove temporary writes older than a day. All writes are best effort.
+
+For schema 1, match both `excelPid` and `excelStartFileTime` against a
+live process. Creation times are exact Windows FILETIME integers. Read
+them as 64-bit integers without rounding. A reader should allow delete
+sharing during replacement. Each snapshot includes `version`, `mode`
+(`edit` or `readOnly`), `state` and UTC timestamps `updatedAtUtc`,
+`openedAtUtc` and `displayedAtUtc`. The latter two start as null.
+
+- For `starting`, `opened` and `displayed`, check `launcherPid` and
+  `launcherStartFileTime` before reporting active tracking. If the launcher
+  has gone away, the final outcome is unknown.
+- `closed` means the launcher confirmed closure of the tracked workbook.
+  `openFailed` means startup failed. `unconfirmed` means tracking ended
+  without confirming the close. In these states `updatedAtUtc` marks the
+  end of tracking. Publication and Excel exit are separate outcomes.
+
+`personal` records the outcome of loading the personal macro workbook.
+`workbookCount` reuses the last close or cleanup check when available.
+`visibleWindow` reports a visible XLMAIN window at the end of tracking.
+Null means unknown. `cleanup` records why the launcher skipped or tried
+Quit. `QuitRequested` means the call returned. Nothing reads these
+diagnostics to decide admission, publication or whether to close Excel.
+
 ### Checkpoints
 
 Since 0.3.2 the launcher passes `--checkpoints`, a hidden handshake that

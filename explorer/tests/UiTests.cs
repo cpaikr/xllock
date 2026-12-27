@@ -5,6 +5,9 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using Cleanup = ExcelDiagnostics.Cleanup;
+using Personal = ExcelDiagnostics.Personal;
 
 internal sealed class UiTests : Launcher.IDesktop
 {
@@ -430,6 +433,7 @@ internal sealed class UiTests : Launcher.IDesktop
         public bool UserControl { get; set; }
         public int Count { get; set; }
         public bool Rejects;
+        public bool RejectsQuit;
         public int Quits;
         public FailedExcel Workbooks
         {
@@ -439,16 +443,101 @@ internal sealed class UiTests : Launcher.IDesktop
                 return this;
             }
         }
-        public void Quit() { Quits++; }
+        public void Quit() { Quits++; if (RejectsQuit) throw new COMException(); }
     }
 
     static void FailedOpenCleanup()
     {
         var unused = new FailedExcel();
-        Check(ExcelSession.QuitUnused(unused) && unused.Quits == 1);
-        foreach (var used in new[] { new FailedExcel { Visible = true }, new FailedExcel { UserControl = true },
-            new FailedExcel { Count = 1 }, new FailedExcel { Rejects = true } })
-            Check(!ExcelSession.QuitUnused(used) && used.Quits == 0);
+        int? count;
+        Check(ExcelSession.QuitUnused(unused, out count) == Cleanup.QuitRequested && unused.Quits == 1 && count == 0);
+        var rejected = new FailedExcel { RejectsQuit = true };
+        Check(ExcelSession.QuitUnused(rejected, out count) == Cleanup.QuitFailed && rejected.Quits == 1 && count == 0);
+        foreach (var pair in new Dictionary<Cleanup, FailedExcel> {
+            { Cleanup.Visible, new FailedExcel { Visible = true } },
+            { Cleanup.UserControlled, new FailedExcel { UserControl = true } },
+            { Cleanup.HasWorkbooks, new FailedExcel { Count = 1 } },
+            { Cleanup.CheckFailed, new FailedExcel { Rejects = true } } })
+        {
+            Check(ExcelSession.QuitUnused(pair.Value, out count) == pair.Key && pair.Value.Quits == 0);
+            Check(count == (pair.Key == Cleanup.HasWorkbooks ? (int?)1 : null));
+        }
+    }
+
+    void SessionDiagnostics()
+    {
+        using (var process = Process.GetCurrentProcess())
+        {
+            long start = process.StartTime.ToFileTimeUtc();
+            string folder = Path.Combine(dir, "xllock", "excel-sessions");
+            string file = Path.Combine(folder, process.Id + "-" + start + ".json");
+            var json = new JavaScriptSerializer();
+            Func<Dictionary<string, object>> read = delegate {
+                string raw = File.ReadAllText(file);
+                Check(!raw.Contains(Path.GetFileName(dir)) && !raw.Contains(Path.GetFileName(latest)));
+                return json.Deserialize<Dictionary<string, object>>(raw);
+            };
+            var log = new ExcelDiagnostics();
+            log.Start(process, false, dir);
+            var record = read();
+            Check((int)record["schema"] == 1 && (string)record["state"] == "starting" &&
+                (string)record["mode"] == "edit" && (int)record["excelPid"] == process.Id &&
+                (long)record["excelStartFileTime"] == start && (int)record["launcherPid"] == process.Id &&
+                (long)record["launcherStartFileTime"] == start && ((string)record["updatedAtUtc"]).EndsWith("Z"));
+            log.Opened();
+            Check((string)read()["state"] == "opened");
+            log.PersonalBook = Personal.Loaded;
+            log.Displayed();
+            Check((string)read()["state"] == "displayed");
+            log.End(true, 2);
+            log.End(false, null); // Dispose must preserve the terminal outcome.
+            record = read();
+            Check((string)record["state"] == "closed" && (int)record["workbookCount"] == 2 &&
+                (string)record["personal"] == "Loaded" && (string)record["cleanup"] == "NotRequested" &&
+                record["openedAtUtc"] != null && record["displayedAtUtc"] != null);
+
+            var view = new ExcelDiagnostics();
+            view.Start(process, true, dir);
+            view.End(false, 0, Cleanup.QuitRequested);
+            record = read();
+            Check((string)record["state"] == "openFailed" && (string)record["mode"] == "readOnly" &&
+                (string)record["cleanup"] == "QuitRequested" && record["openedAtUtc"] == null &&
+                record["displayedAtUtc"] == null && (string)record["personal"] == "Skipped");
+
+            var lost = new ExcelDiagnostics();
+            lost.Start(process, false, dir);
+            using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read)) lost.Opened();
+            Check((string)read()["state"] == "starting" && !File.Exists(file + ".tmp"));
+            lost.End(false, null);
+            Check((string)read()["state"] == "unconfirmed" && read()["workbookCount"] == null);
+            var blocked = new ExcelDiagnostics();
+            blocked.Start(process, false, selected); // A file in place of a directory.
+            blocked.Opened();
+            blocked.Displayed();
+            blocked.End(true, 0);
+            Check(File.ReadAllText(selected) == "v1");
+
+            string unrelated = Path.Combine(folder, "other.json");
+            File.WriteAllText(unrelated, "keep");
+            var longSession = new ExcelDiagnostics();
+            longSession.Start(process, false, dir);
+            File.Delete(file); // Simulate eviction while the workbook stayed open.
+            string stale = Path.Combine(folder, "1-1.json.tmp");
+            File.WriteAllText(stale, "");
+            File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddDays(-2));
+            string current = Path.Combine(folder, "2-1.json.tmp");
+            File.WriteAllText(current, "");
+            for (int i = 1; i <= ExcelDiagnostics.Limit; i++)
+            {
+                string old = Path.Combine(folder, i + "-1.json");
+                File.WriteAllText(old, "{}");
+                File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-1));
+            }
+            longSession.End(true, 0);
+            Check(Directory.GetFiles(folder, "*.json").Length == ExcelDiagnostics.Limit + 1 &&
+                (string)read()["state"] == "closed" && File.ReadAllText(unrelated) == "keep" &&
+                !File.Exists(stale) && File.Exists(current));
+        }
     }
 
     void StartupFailures()
@@ -510,6 +599,7 @@ internal sealed class UiTests : Launcher.IDesktop
             // redirected stdin even on a machine with a legacy code page.
             Console.InputEncoding = System.Text.Encoding.UTF8;
             var test = new UiTests();
+            test.SessionDiagnostics();
             test.StartupFailures();
             FailedOpenCleanup();
             CheckNotice();
@@ -568,17 +658,17 @@ internal sealed class UiTests : Launcher.IDesktop
             test.FullName = null;
             test.AutomationSecurity = 1;
             test.EnableEvents = test.Visible = true;
-            Check(ExcelSession.LoadPersonal(test, test));
+            Check(ExcelSession.LoadPersonal(test, test) == Personal.Absent);
             Check(test.FullName == null);
             string personal = Path.Combine(test.dir, "PERSONAL.xlsb");
             File.WriteAllText(personal, "fixture");
             test.mode = "normal";
-            Check(ExcelSession.LoadPersonal(test, test));
+            Check(ExcelSession.LoadPersonal(test, test) == Personal.Loaded);
             Check(test.FullName == personal && !test.Visible && test.EnableEvents && test.AutomationSecurity == 1);
             test.mode = "failed";
             test.EnableEvents = false;
             test.AutomationSecurity = 3;
-            Check(!ExcelSession.LoadPersonal(test, test));
+            Check(ExcelSession.LoadPersonal(test, test) == Personal.Unavailable);
             Check(!test.EnableEvents && test.AutomationSecurity == 3);
             test.ExploreRoutes();
             test.Routes();
