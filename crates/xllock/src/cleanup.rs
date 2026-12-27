@@ -2,6 +2,7 @@
 //! independent, verified duplicate. Published versions are never candidates.
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -103,12 +104,12 @@ impl Summary {
         self.review += usize::from(due);
     }
 
-    fn notice(&self) -> Option<Notice> {
+    fn notice(&self, folder: &Path) -> Option<Notice> {
         (self.review > 0).then(|| Notice {
             code: "staging_review",
             message: format!(
-                "{} staging copies at least seven days old. Inactive drafts are permanently deleted after 14 days. Review with xllock cleanup --root .",
-                self.review
+                "Staging copies at least seven days old: {}. Inactive drafts may expire after 14 days. Review with xllock cleanup --root '{}'",
+                self.review, folder.to_string_lossy().replace('\'', "''")
             ),
         })
     }
@@ -179,7 +180,8 @@ pub fn inspect(root: &Path, apply: bool, max_depth: usize) -> Result<Report, Err
 
 pub fn maintain(folder: &Path) -> (Summary, Option<Notice>, Vec<ExpiryWarning>) {
     let mut report = Report::default();
-    report.scan(folder, true, Some(Instant::now() + BUDGET));
+    let pass = Pass { deadline: Instant::now() + BUDGET, start: RandomState::new().hash_one(()) as usize };
+    report.scan(folder, true, Some(pass));
     let mut summary =
         Summary { removed_bytes: report.removed_bytes, incomplete: report.incomplete, ..Summary::default() };
     for item in report.items {
@@ -187,7 +189,7 @@ pub fn maintain(folder: &Path) -> (Summary, Option<Notice>, Vec<ExpiryWarning>) 
             summary.add(item.bytes, item.review);
         }
     }
-    let notice = summary.notice().filter(|_| reminder_due(folder));
+    let notice = summary.notice(folder).filter(|_| reminder_due(folder));
     (summary, notice, report.warnings)
 }
 
@@ -215,8 +217,14 @@ fn expired(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|d| Instant::now() >= d)
 }
 
+#[derive(Clone, Copy)]
+struct Pass {
+    deadline: Instant,
+    start: usize,
+}
+
 impl Report {
-    fn scan(&mut self, folder: &Path, apply: bool, deadline: Option<Instant>) {
+    fn scan(&mut self, folder: &Path, apply: bool, pass: Option<Pass>) {
         let staging = folder.join(".xllock").join("staging");
         let _pins = match pin_staging(folder) {
             Ok(pins) => pins,
@@ -230,33 +238,39 @@ impl Report {
             return;
         };
         let grace = start.is_some_and(|t| elapsed(t, RETENTION));
-        let mut scan = Scan { apply, deadline, grace, recent: HashMap::new(), warnings: &mut self.warnings };
+
         let Ok(entries) = fs::read_dir(staging) else {
             self.incomplete = true;
             return;
         };
         let mut runs = Vec::new();
         for entry in entries {
-            if expired(deadline) {
-                self.incomplete = true;
-                break;
-            }
             match entry {
                 Ok(entry) if entry.file_type().is_ok_and(|t| t.is_dir()) => runs.push(entry.path()),
                 _ => self.incomplete = true,
             }
         }
-        // Vary the first item across invocations so a costly prefix cannot
-        // permanently starve a large folder. No persistent scan state.
-        if deadline.is_some() && !runs.is_empty() {
-            let start = std::process::id() as usize / 4 % runs.len();
+        // Windows directory enumeration cannot resume across invocations.
+        // Rotate the complete listing so even the last entry can go first.
+        if let Some(pass) = &pass
+            && !runs.is_empty()
+        {
+            let start = pass.start % runs.len();
             runs.rotate_left(start);
         }
-
-        for run in runs {
-            if expired(deadline) {
-                self.incomplete = true;
-                break;
+        let mut scan = Scan { apply, deadline: None, grace, recent: HashMap::new(), warnings: &mut self.warnings };
+        for (index, run) in runs.into_iter().enumerate() {
+            if let Some(pass) = &pass {
+                // Reserve one bounded attempt even after slow setup. Later
+                // entries share the original deadline, never a per-run reset.
+                if index == 0 {
+                    scan.deadline = Some(Instant::now() + BUDGET);
+                } else if Instant::now() >= pass.deadline {
+                    self.incomplete = true;
+                    break;
+                } else {
+                    scan.deadline = Some(pass.deadline);
+                }
             }
             let mut item = Item::protected(run.clone(), "unreadable");
             if scan.inspect_run(folder, &run, &mut item).is_err() {
@@ -616,9 +630,37 @@ mod tests {
     #[test]
     fn only_age_prompts_review() {
         let mut s = Summary { count: 11, bytes: 101 * 1024 * 1024, ..Summary::default() };
-        assert!(s.notice().is_none());
+        assert!(s.notice(Path::new(".")).is_none());
         s.review = 1;
-        assert!(s.notice().is_some());
+        assert!(s.notice(Path::new(".")).is_some());
+    }
+
+    #[test]
+    fn review_names_the_workbook_folder() {
+        let folder = Path::new(r"C:\Sample O'Brien\$Reports");
+        let summary = Summary { review: 1, ..Summary::default() };
+        let message = summary.notice(folder).unwrap().message;
+        assert!(message.contains(r"cleanup --root 'C:\Sample O''Brien\$Reports'"), "{message}");
+    }
+
+    #[test]
+    fn slow_listing_still_allows_inspection() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tmp/slow-listing");
+        let folder = std::path::absolute(root.join(jiff::Timestamp::now().as_nanosecond().to_string())).unwrap();
+        let staging = folder.join(".xllock/staging");
+        for name in ["one", "two", "three"] {
+            fs::create_dir_all(staging.join(name)).unwrap();
+        }
+        let mut seen = HashSet::new();
+        for start in 0..3 {
+            let mut report = Report::default();
+            report.scan(&folder, true, Some(Pass { deadline: Instant::now(), start }));
+            assert_eq!(report.empty_directories, 1);
+            assert!(report.incomplete);
+            seen.insert(report.items[0].path.clone());
+        }
+        assert_eq!(seen.len(), 3);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

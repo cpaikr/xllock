@@ -598,9 +598,12 @@ Neither `cancel` nor disconnect discards the copy on close. A later
 maintenance pass can expire it.
 
 After successful `run`, `closed` or `unchanged`, release the editing locks
-before a best-effort local maintenance pass. Check the 50 ms soft deadline
-between entries, ledger records and hash chunks. An individual I/O call
-can exceed it. Vary the start across processes. No scheduler, cache of
+before a best-effort local maintenance pass. Finish listing the immediate
+staging directories and choose a random starting entry from the full list.
+Give the first inspection up to 50 ms even after slow setup. Later entries
+share the original 50 ms soft deadline measured from the start of the pass.
+Check deadlines between ledger records and hash chunks. Listing and individual
+I/O calls can exceed the budget. No scheduler, cache of
 workbook hashes or recursive walk runs on the edit path. `result.staging`
 summarizes the pass. The empty `.xllock/staging-review` marker throttles
 `staging_review` to once per folder per week. Read-only `status` summarizes
