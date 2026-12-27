@@ -5,6 +5,9 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using Cleanup = ExcelDiagnostics.Cleanup;
+using Personal = ExcelDiagnostics.Personal;
 
 internal sealed class UiTests : Launcher.IDesktop
 {
@@ -13,6 +16,10 @@ internal sealed class UiTests : Launcher.IDesktop
     string mode;
     int opens;
     int saveAsNotices;
+    int reviewNotices;
+    string expiryDraft;
+    int expiryNotices;
+    string workingCopy;
     Action<string> viewing;
     Process waiter;
     string choiceFile, otherFile;
@@ -110,6 +117,7 @@ internal sealed class UiTests : Launcher.IDesktop
 
     public string Open(string selection, string basis, string path, bool readOnly, Launcher.Checkpoints checkpoints = null)
     {
+        if (!readOnly) workingCopy = path;
         Check(readOnly == (checkpoints == null));
         if (mode == "group")
         {
@@ -144,9 +152,9 @@ internal sealed class UiTests : Launcher.IDesktop
         using (var reader = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)))
             Check(reader.ReadToEnd() == "v2");
         if (mode == "unavailable") throw new IOException("Excel unavailable");
-        if (mode == "saveAs")
+        if (mode == "saveAs" || mode == "saveAsUnchanged")
         {
-            File.AppendAllText(path, "+draft");
+            if (mode == "saveAs") File.AppendAllText(path, "+draft");
             string separate = Path.Combine(dir, "separate.xlsm");
             File.WriteAllText(separate, "separate");
             return separate;
@@ -177,9 +185,24 @@ internal sealed class UiTests : Launcher.IDesktop
         return path;
     }
 
-    public void Warn(string text) { throw new Exception("Unexpected warning: " + text); }
+    public void Warn(string text)
+    {
+        if (mode != "noSave" || expiryDraft == null || !text.Contains(expiryDraft) || !text.Contains("7일"))
+            throw new Exception("Unexpected warning: " + text);
+        expiryNotices++;
+    }
 
-    public void SavedAs() { saveAsNotices++; }
+    public void Notify(string text)
+    {
+        if (mode == "noSave")
+        {
+            Check(!String.IsNullOrWhiteSpace(text));
+            reviewNotices++;
+            return;
+        }
+        Check(mode.StartsWith("saveAs") && text.Contains("다른 이름으로 저장"));
+        saveAsNotices++;
+    }
 
     public Series.Choice Group(string path, Series group)
     {
@@ -233,6 +256,33 @@ internal sealed class UiTests : Launcher.IDesktop
         }
     }
 
+    void CheckReview()
+    {
+        // One unresolved edit gets a modal warning in addition to the
+        // weekly reminder. Only a capable launcher can start its countdown.
+        string run = Path.Combine(dir, ".xllock", "staging", "20261201-120000-000-1000");
+        Directory.CreateDirectory(run);
+        expiryDraft = Path.Combine(run, "가상_261201_1202.xlsm");
+        File.WriteAllText(expiryDraft, "draft");
+        DateTime old = DateTime.UtcNow.AddDays(-8);
+        Directory.SetCreationTimeUtc(run, old);
+        File.SetCreationTimeUtc(expiryDraft, old);
+        File.SetLastWriteTimeUtc(expiryDraft, old);
+        var entry = new {
+            runId = Path.GetFileName(run), pid = 1000, holder = "Explorer",
+            @base = Path.GetFileName(latest), baseSha256 = new string('0', 64),
+            output = Path.GetFileName(expiryDraft), unpublishedEdit = Path.GetFileName(expiryDraft),
+            outcome = "abandoned", finishedAt = old.ToString("o")
+        };
+        File.AppendAllText(Path.Combine(dir, ".xllock", "가상.xlsm.jsonl"),
+            new JavaScriptSerializer().Serialize(entry) + "\n");
+        Exercise("noSave");
+        Check(reviewNotices == 1 && expiryNotices == 1);
+        Check(File.Exists(Path.Combine(dir, ".xllock", "staging-warning-" + entry.runId)));
+        Exercise("noSave");
+        Check(reviewNotices == 1 && expiryNotices == 1 && File.Exists(expiryDraft));
+    }
+
     void Exercise(string action)
     {
         mode = action;
@@ -250,8 +300,14 @@ internal sealed class UiTests : Launcher.IDesktop
         }
         File.SetAttributes(latest, FileAttributes.Normal);
         Check(opens == (action == "cancel" || action == "oldCancel" ? 0 : 1));
-        Check(saveAsNotices == (action == "saveAs" ? 1 : 0));
-        if (action == "saveAs") Check(File.ReadAllText(Path.Combine(dir, "separate.xlsm")) == "separate");
+        Check(saveAsNotices == (action.StartsWith("saveAs") ? 1 : 0));
+        if (action.StartsWith("saveAs"))
+        {
+            Check(File.ReadAllText(Path.Combine(dir, "separate.xlsm")) == "separate");
+            Check(File.ReadAllText(workingCopy) == (action == "saveAs" ? "v2+draft" : "v2"));
+        }
+        if (action == "unavailable") Check(File.ReadAllText(workingCopy) == "v2");
+        if (action == "noSave" || action == "checkpoint") Check(!File.Exists(workingCopy));
         Check(File.ReadAllText(latest) == "v2" && File.ReadAllText(selected) == "v1");
         var versions = Directory.GetFiles(dir,"가상_*.xlsm");
         Check(versions.Length == (action == "wait" ? 3 : action == "checkpoint" ? 4 : action == "checkpointMore" ? 5 : 2));
@@ -430,6 +486,7 @@ internal sealed class UiTests : Launcher.IDesktop
         public bool UserControl { get; set; }
         public int Count { get; set; }
         public bool Rejects;
+        public bool RejectsQuit;
         public int Quits;
         public FailedExcel Workbooks
         {
@@ -439,16 +496,101 @@ internal sealed class UiTests : Launcher.IDesktop
                 return this;
             }
         }
-        public void Quit() { Quits++; }
+        public void Quit() { Quits++; if (RejectsQuit) throw new COMException(); }
     }
 
     static void FailedOpenCleanup()
     {
         var unused = new FailedExcel();
-        Check(ExcelSession.QuitUnused(unused) && unused.Quits == 1);
-        foreach (var used in new[] { new FailedExcel { Visible = true }, new FailedExcel { UserControl = true },
-            new FailedExcel { Count = 1 }, new FailedExcel { Rejects = true } })
-            Check(!ExcelSession.QuitUnused(used) && used.Quits == 0);
+        int? count;
+        Check(ExcelSession.QuitUnused(unused, out count) == Cleanup.QuitRequested && unused.Quits == 1 && count == 0);
+        var rejected = new FailedExcel { RejectsQuit = true };
+        Check(ExcelSession.QuitUnused(rejected, out count) == Cleanup.QuitFailed && rejected.Quits == 1 && count == 0);
+        foreach (var pair in new Dictionary<Cleanup, FailedExcel> {
+            { Cleanup.Visible, new FailedExcel { Visible = true } },
+            { Cleanup.UserControlled, new FailedExcel { UserControl = true } },
+            { Cleanup.HasWorkbooks, new FailedExcel { Count = 1 } },
+            { Cleanup.CheckFailed, new FailedExcel { Rejects = true } } })
+        {
+            Check(ExcelSession.QuitUnused(pair.Value, out count) == pair.Key && pair.Value.Quits == 0);
+            Check(count == (pair.Key == Cleanup.HasWorkbooks ? (int?)1 : null));
+        }
+    }
+
+    void SessionDiagnostics()
+    {
+        using (var process = Process.GetCurrentProcess())
+        {
+            long start = process.StartTime.ToFileTimeUtc();
+            string folder = Path.Combine(dir, "xllock", "excel-sessions");
+            string file = Path.Combine(folder, process.Id + "-" + start + ".json");
+            var json = new JavaScriptSerializer();
+            Func<Dictionary<string, object>> read = delegate {
+                string raw = File.ReadAllText(file);
+                Check(!raw.Contains(Path.GetFileName(dir)) && !raw.Contains(Path.GetFileName(latest)));
+                return json.Deserialize<Dictionary<string, object>>(raw);
+            };
+            var log = new ExcelDiagnostics();
+            log.Start(process, false, dir);
+            var record = read();
+            Check((int)record["schema"] == 1 && (string)record["state"] == "starting" &&
+                (string)record["mode"] == "edit" && (int)record["excelPid"] == process.Id &&
+                (long)record["excelStartFileTime"] == start && (int)record["launcherPid"] == process.Id &&
+                (long)record["launcherStartFileTime"] == start && ((string)record["updatedAtUtc"]).EndsWith("Z"));
+            log.Opened();
+            Check((string)read()["state"] == "opened");
+            log.PersonalBook = Personal.Loaded;
+            log.Displayed();
+            Check((string)read()["state"] == "displayed");
+            log.End(true, 2);
+            log.End(false, null); // Dispose must preserve the terminal outcome.
+            record = read();
+            Check((string)record["state"] == "closed" && (int)record["workbookCount"] == 2 &&
+                (string)record["personal"] == "Loaded" && (string)record["cleanup"] == "NotRequested" &&
+                record["openedAtUtc"] != null && record["displayedAtUtc"] != null);
+
+            var view = new ExcelDiagnostics();
+            view.Start(process, true, dir);
+            view.End(false, 0, Cleanup.QuitRequested);
+            record = read();
+            Check((string)record["state"] == "openFailed" && (string)record["mode"] == "readOnly" &&
+                (string)record["cleanup"] == "QuitRequested" && record["openedAtUtc"] == null &&
+                record["displayedAtUtc"] == null && (string)record["personal"] == "Skipped");
+
+            var lost = new ExcelDiagnostics();
+            lost.Start(process, false, dir);
+            using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read)) lost.Opened();
+            Check((string)read()["state"] == "starting" && !File.Exists(file + ".tmp"));
+            lost.End(false, null);
+            Check((string)read()["state"] == "unconfirmed" && read()["workbookCount"] == null);
+            var blocked = new ExcelDiagnostics();
+            blocked.Start(process, false, selected); // A file in place of a directory.
+            blocked.Opened();
+            blocked.Displayed();
+            blocked.End(true, 0);
+            Check(File.ReadAllText(selected) == "v1");
+
+            string unrelated = Path.Combine(folder, "other.json");
+            File.WriteAllText(unrelated, "keep");
+            var longSession = new ExcelDiagnostics();
+            longSession.Start(process, false, dir);
+            File.Delete(file); // Simulate eviction while the workbook stayed open.
+            string stale = Path.Combine(folder, "1-1.json.tmp");
+            File.WriteAllText(stale, "");
+            File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddDays(-2));
+            string current = Path.Combine(folder, "2-1.json.tmp");
+            File.WriteAllText(current, "");
+            for (int i = 1; i <= ExcelDiagnostics.Limit; i++)
+            {
+                string old = Path.Combine(folder, i + "-1.json");
+                File.WriteAllText(old, "{}");
+                File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-1));
+            }
+            longSession.End(true, 0);
+            Check(Directory.GetFiles(folder, "*.json").Length == ExcelDiagnostics.Limit + 1 &&
+                (string)read()["state"] == "closed" && File.ReadAllText(unrelated) == "keep" &&
+                !File.Exists(stale) && File.Exists(current));
+        }
     }
 
     void StartupFailures()
@@ -510,6 +652,7 @@ internal sealed class UiTests : Launcher.IDesktop
             // redirected stdin even on a machine with a legacy code page.
             Console.InputEncoding = System.Text.Encoding.UTF8;
             var test = new UiTests();
+            test.SessionDiagnostics();
             test.StartupFailures();
             FailedOpenCleanup();
             CheckNotice();
@@ -568,23 +711,24 @@ internal sealed class UiTests : Launcher.IDesktop
             test.FullName = null;
             test.AutomationSecurity = 1;
             test.EnableEvents = test.Visible = true;
-            Check(ExcelSession.LoadPersonal(test, test));
+            Check(ExcelSession.LoadPersonal(test, test) == Personal.Absent);
             Check(test.FullName == null);
             string personal = Path.Combine(test.dir, "PERSONAL.xlsb");
             File.WriteAllText(personal, "fixture");
             test.mode = "normal";
-            Check(ExcelSession.LoadPersonal(test, test));
+            Check(ExcelSession.LoadPersonal(test, test) == Personal.Loaded);
             Check(test.FullName == personal && !test.Visible && test.EnableEvents && test.AutomationSecurity == 1);
             test.mode = "failed";
             test.EnableEvents = false;
             test.AutomationSecurity = 3;
-            Check(!ExcelSession.LoadPersonal(test, test));
+            Check(ExcelSession.LoadPersonal(test, test) == Personal.Unavailable);
             Check(!test.EnableEvents && test.AutomationSecurity == 3);
             test.ExploreRoutes();
             test.Routes();
-            foreach (var action in new[] { "noSave", "unavailable", "cancel", "read", "saveAs", "checkpoint", "checkpointMore",
-                    "current", "oldRead", "oldEdit", "oldCancel", "busyRead" })
+            foreach (var action in new[] { "noSave", "unavailable", "cancel", "read", "saveAs", "saveAsUnchanged",
+                    "checkpoint", "checkpointMore", "current", "oldRead", "oldEdit", "oldCancel", "busyRead" })
                 test.Exercise(action);
+            test.CheckReview();
             test.Explore(test.latest, () => test.Exercise("wait"));
             test.CheckGroups();
             Console.WriteLine("Launcher, lock-free viewing, Korean UI, Excel mode, Save As and handoff checks passed.");

@@ -3,11 +3,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using Cleanup = ExcelDiagnostics.Cleanup;
+using Personal = ExcelDiagnostics.Personal;
 
 internal sealed class ExcelSession : IDisposable
 {
     [DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+    internal static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
 
     readonly Process process;
     readonly object books;
@@ -16,6 +18,7 @@ internal sealed class ExcelSession : IDisposable
     readonly string original;
     int absent;
     readonly CloseState close = new CloseState();
+    readonly ExcelDiagnostics diagnostics = new ExcelDiagnostics();
     int disconnected;
     // Excel WorkbookEvents, as declared by the Excel type library.
     static readonly Guid Events = new Guid("00024412-0000-0000-c000-000000000046");
@@ -154,6 +157,7 @@ internal sealed class ExcelSession : IDisposable
                     throw new InvalidOperationException("별도의 Excel 창을 만들 수 없습니다.");
                 process = Process.GetProcessById(pid);
                 application = app;
+                diagnostics.Start(process, readOnly);
                 Window = new IntPtr((int)app.Hwnd);
                 step = "열린 통합 문서 확인";
                 books = app.Workbooks;
@@ -161,10 +165,13 @@ internal sealed class ExcelSession : IDisposable
                     throw new InvalidOperationException("새 Excel 창에 다른 파일이 열려 있어 중단했습니다.\n" + RecoveryHint);
                 step = readOnly ? OpenReadOnlyStep : OpenCopyStep;
                 book = OpenChecked(app, books, path, readOnly);
+                diagnostics.Opened();
                 if (!readOnly)
                 {
                     step = "개인용 매크로 통합 문서 준비";
-                    PersonalUnavailable = !LoadPersonal(app, books);
+                    diagnostics.PersonalBook = Personal.Unknown;
+                    diagnostics.PersonalBook = LoadPersonal(app, books);
+                    PersonalUnavailable = diagnostics.PersonalBook == Personal.Unavailable;
                 }
                 step = "저장 및 닫기 이벤트 연결";
                 ComEventsHelper.Combine(book, Events, 1546, new BeforeClose(OnClose));
@@ -172,12 +179,18 @@ internal sealed class ExcelSession : IDisposable
                 if (this.intercept) ComEventsHelper.Combine(book, Events, 1547, new BeforeSave(OnBeforeSave));
                 step = "Excel 창 표시";
                 app.Visible = true;
+                diagnostics.Displayed();
             }
         }
         catch (Exception e)
         {
             // Set only once the instance was verified as newly created here.
-            if (application != null) QuitUnused(application);
+            if (application != null)
+            {
+                int? count;
+                Cleanup cleanup = QuitUnused(application, out count);
+                diagnostics.End(false, count, cleanup);
+            }
             Dispose();
             throw OpenFailure(e, step, retry == null ? 0 : retry.Retries,
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
@@ -187,15 +200,19 @@ internal sealed class ExcelSession : IDisposable
     // A failed open otherwise leaves a hidden, empty Excel running even after
     // this process exits. Quit only while nobody can be using it; on any
     // doubt or rejected call leave it, and never hide the original failure.
-    internal static bool QuitUnused(dynamic app)
+    internal static Cleanup QuitUnused(dynamic app, out int? count)
     {
+        count = null;
         try
         {
-            if ((bool)app.Visible || (bool)app.UserControl || (int)app.Workbooks.Count != 0) return false;
-            app.Quit();
-            return true;
+            if ((bool)app.Visible) return Cleanup.Visible;
+            if ((bool)app.UserControl) return Cleanup.UserControlled;
+            count = (int)app.Workbooks.Count;
+            if (count != 0) return Cleanup.HasWorkbooks;
         }
-        catch (Exception) { return false; }
+        catch (Exception) { return Cleanup.CheckFailed; }
+        try { app.Quit(); return Cleanup.QuitRequested; }
+        catch (Exception) { return Cleanup.QuitFailed; }
     }
 
     internal const string OpenReadOnlyStep = "읽기 전용으로 열기";
@@ -248,13 +265,13 @@ internal sealed class ExcelSession : IDisposable
 
     // COM startup skips XLSTART. Only the user's personal macro workbook
     // gets Excel's interactive trust policy, never the staged document.
-    internal static bool LoadPersonal(dynamic app, dynamic collection)
+    internal static Personal LoadPersonal(dynamic app, dynamic collection)
     {
         string startup = (string)app.StartupPath;
         if (String.IsNullOrEmpty(startup) || !Path.IsPathRooted(startup)
-            || startup.StartsWith(@"\\")) return true;
+            || startup.StartsWith(@"\\")) return Personal.Skipped;
         string path = Path.Combine(startup, "PERSONAL.xlsb");
-        if (!File.Exists(path)) return true;
+        if (!File.Exists(path)) return Personal.Absent;
 
         int original = (int)app.AutomationSecurity;
         bool events = (bool)app.EnableEvents;
@@ -268,7 +285,7 @@ internal sealed class ExcelSession : IDisposable
                     IgnoreReadOnlyRecommended: true, Notify: false, AddToMru: false);
                 if (personal == null || !(bool)personal.ReadOnly ||
                     !String.Equals((string)personal.FullName, path, StringComparison.OrdinalIgnoreCase))
-                    return false;
+                    return Personal.Unavailable;
                 dynamic window = personal.Windows[1];
                 if (window.Visible)
                 {
@@ -277,9 +294,9 @@ internal sealed class ExcelSession : IDisposable
                     window.Visible = false;
                     if (clean) personal.Saved = true;
                 }
-                return true;
+                return Personal.Loaded;
             }
-            catch (COMException) { return false; }
+            catch (COMException) { return Personal.Unavailable; }
             finally { app.AutomationSecurity = original; }
         }
         finally { app.EnableEvents = events; }
@@ -310,9 +327,15 @@ internal sealed class ExcelSession : IDisposable
 
     // Track the workbook itself. Both its path and its file handles can
     // change on save. Do not interpret a busy COM server as a close.
-    internal static string Find(dynamic collection, object target)
+    internal static string Find(object collection, object target)
     {
-        int count = collection.Count;
+        int count;
+        return Find(collection, target, out count);
+    }
+
+    static string Find(dynamic collection, object target, out int count)
+    {
+        count = collection.Count;
         for (int i = 1; i <= count; i++)
         {
             object candidate = collection[i];
@@ -321,14 +344,22 @@ internal sealed class ExcelSession : IDisposable
         return null;
     }
 
+    bool ConfirmClose(int? count)
+    {
+        bool confirmed = false;
+        try { confirmed = close.Confirm(); return confirmed; }
+        finally { diagnostics.End(confirmed, count); }
+    }
+
     internal bool Closed()
     {
-        if (process.HasExited) return close.Confirm();
+        if (process.HasExited) return ConfirmClose(null);
         try
         {
-            string path = Find(books, book);
+            int count;
+            string path = Find(books, book, out count);
             disconnected = 0;
-            if (path == null) return ++absent >= 2 && close.Confirm();
+            if (path == null) return ++absent >= 2 && ConfirmClose(count);
             LastPath = path;
             close.StillOpen(book);
         }
@@ -338,7 +369,7 @@ internal sealed class ExcelSession : IDisposable
             // Calls rejected while editing a cell or showing a modal dialog
             // are temporary and must never release the turn.
             if ((e.ErrorCode == unchecked((int)0x80010108) || e.ErrorCode == unchecked((int)0x800401FD))
-                && ++disconnected >= 4) return close.Confirm();
+                && ++disconnected >= 4) return ConfirmClose(null);
         }
         absent = 0;
         return false;
@@ -349,6 +380,7 @@ internal sealed class ExcelSession : IDisposable
         // Never quit or kill Excel here. Even the new instance may now contain
         // another user workbook. Only QuitUnused may, after a failed open.
         // Our short-lived process releases its RCWs.
+        diagnostics.End(false, null);
         if (process != null) process.Dispose();
     }
 }

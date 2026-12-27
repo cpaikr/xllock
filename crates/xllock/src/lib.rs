@@ -6,14 +6,16 @@
 //! lock, writes the holder record and ledger, and publishes the staged
 //! output. It never starts a process: the caller runs the child between
 //! [`run::begin`] and [`run::Prepared::finish`]. It never parses, modifies,
-//! or deletes a workbook.
+//! or deletes a series member. Only verified redundant staging copies can be discarded.
 
 #[cfg(not(windows))]
 compile_error!("xllock supports Windows only: it relies on Windows sharing modes and mandatory file locks");
 
 pub mod activity;
 pub mod audit;
+pub mod cleanup;
 pub mod digest;
+mod discard;
 pub mod error;
 mod indicator;
 pub mod ledger;

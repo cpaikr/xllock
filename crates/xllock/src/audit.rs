@@ -45,6 +45,22 @@ pub struct Walk {
     pub unreadable: usize,
 }
 
+impl Walk {
+    /// Explicit scans have no deadline, so only depth can truncate them.
+    pub fn scan_issues(&self, max_depth: usize) -> Vec<String> {
+        let mut issues = Vec::new();
+        if self.truncated {
+            issues.push(format!(
+                "Some folders exceed the maximum depth of {max_depth}. Use --max-depth unlimited to include them."
+            ));
+        }
+        if self.unreadable > 0 {
+            issues.push(format!("Folders that could not be read: {}.", self.unreadable));
+        }
+        issues
+    }
+}
+
 fn skipped(name: &str) -> bool {
     name.starts_with('.') || SKIPPED.iter().any(|s| name.eq_ignore_ascii_case(s))
 }

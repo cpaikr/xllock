@@ -441,9 +441,9 @@ internal sealed class Desktop : Launcher.IDesktop
         }
     }
 
-    public void SavedAs()
+    public void Notify(string text)
     {
-        using (var notice = new Notice("다른 이름으로 저장했습니다.\n기존 작업 사본은 새 버전으로 등록하지 않았습니다."))
+        using (var notice = new Notice(text))
             Application.Run(notice);
     }
 

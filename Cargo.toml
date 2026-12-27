@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/xllock", "crates/xllock-cli"]
+members = ["crates/xllock", "crates/xllock-cli", "crates/xllock-file"]
 default-members = ["crates/xllock", "crates/xllock-cli"]
 resolver = "3"
 
@@ -25,7 +25,9 @@ serde_json = { version = "1.0", features = ["preserve_order"] }
 sha2 = "0.10"
 tar = { version = "0.4", default-features = false }
 win32job = "2.1"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 xllock = { path = "crates/xllock" }
+xllock-file = { path = "crates/xllock-file" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

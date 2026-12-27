@@ -992,6 +992,91 @@ probe of closing the window with no edits did not reproduce the instance
 left after a normal close: Excel exited within 15 seconds. Failures after
 PERSONAL.xlsb is loaded still leave the hidden instance running.
 
+### Explorer session diagnostics (implemented locally, unreleased)
+
+Three hidden Excel processes observed on 2026-12-23 had no reliable
+record of which application started them. Explorer now writes local
+[session snapshots](ARCHITECTURE.md#excel-session-diagnostics) so aitasks
+can match future instances by PID and creation time. A snapshot describes
+the tracked workbook session. It cannot establish whether other workbooks
+are safe to close. No change to cleanup, publication or the CLI.
+
+Checks on 2026-12-23:
+
+- Format, clippy, Rust tests, offline Explorer build, UI, bootstrap and
+  registration tests passed. The Windows permissions test needed the
+  normal user account. Independent review found two retention issues.
+  Failed writes now clean up their temporary files, and inserting a
+  previously evicted snapshot prunes older records again.
+- A two-process check matched the writer's creation times against the
+  aitasks process sample and read both displayed and closed states.
+  With logs redirected to `.tmp/session-check/`, fresh desktop Excel
+  probes recorded a missing file as openFailed with Quit requested and
+  a window close on an invented read-only workbook as closed without
+  requesting Quit. Both reported zero workbooks and no visible window.
+  Both Excel processes exited within 20 seconds of their probe ending.
+  The aitasks reader recognized both snapshots.
+
+Next, observe writable sessions with PERSONAL.xlsb and another workbook,
+including cancelled closes, through the installed Explorer and tray panel
+after rollout. The probes bypassed the shell and did not reproduce a
+long-lived hidden process. Investigate the next matched survivor before
+considering any change to the quit policy.
+
+### Staging maintenance (implemented locally, unreleased)
+
+On 2026-12-23 the owner chose [14-day staging retention](ARCHITECTURE.md#staging-cleanup)
+during normal use, without a scheduled task. Inactive drafts can expire
+even when unique. Protect published versions indefinitely. Allow early
+removal of verified duplicates, give existing folders a migration grace
+period for expiration and warn before expiring unresolved Explorer edits.
+Review reminders start after a week regardless of file count or size.
+
+Windows tests use synthetic bytes, held handles, hard links, a fake
+desktop and the child process fixture. Rerun the timing probe with
+`cargo test --release -p xllock maintenance_timing -- --ignored --nocapture`.
+The 14-day policy took 1.2, 2.5 and 28.8 ms median for 0, 10 and 150
+recent unrecorded copies in one folder. All 21 passes per case finished.
+The probe excludes workbook rehashing and Excel startup. A per-pass
+ledger lookup skips recent copies without a recorded digest. Deletion
+always rechecks the history under lock.
+
+Formatting, Clippy, 148 Rust tests and the offline Explorer build,
+bootstrap, registration and UI tests passed on Windows. The permissions
+fixture used the actual sandbox account name.
+
+On 2026-12-27, five local retention checks passed with desktop Excel
+16.0 build 20625 and disposable .xlsx files in `.tmp/retention-live-1227/`.
+The temporary C# harness used the local debug CLI, launcher and ExcelSession
+with session diagnostics redirected to the test folder. Each edit used a
+fresh instance with PERSONAL loaded. The original bytes stayed intact.
+
+- Closing unchanged left no staging folder for the run and no new version.
+- Workbook.SaveAs kept both the earlier staged draft and a distinct
+  external save. Neither was published into the series.
+- F12 sent to the test window triggered the real checkpoint prompt.
+  Closing after one checkpoint published exactly once. Saving a later
+  edit and closing published twice. Both left staging empty. The first
+  harness missed the nested button. Both cases passed after selecting
+  the dialog's default button.
+- After Excel saved a change, the harness deliberately sent a stale
+  `unchanged` to the broker. It returned `staging_unverified`, retained
+  the changed draft and reported one unpublished edit in `status`.
+
+Independent checks matched saved A1 values and recorded SHA-256 digests.
+The harness closed its blank test windows and all test Excel processes
+exited. This checked the local binaries, not shell installation or the
+native Save As picker. Scanner contention and naturally occurring late
+save timing remain unverified.
+
+### Scan depth (implemented locally, unreleased)
+
+`audit` and `cleanup` accept `--max-depth N|unlimited`. The default stays
+at 12, the root is depth zero and the hook is unchanged. Preview and
+apply share the same traversal. Formatting, Clippy and 150 Rust tests
+passed on Windows, including depth boundaries and excluded folders.
+Read-only scans confirmed that removing the limit cleared a depth warning.
+
 ## Open decisions
 
 - **Unstamped workbooks.** v0 handles stamped series only. Whether a file

@@ -8,9 +8,12 @@
   offline per-user installation, Explorer settings, the GUI, copying to
   staging and opening a fresh Excel instance. Windows owns default choices.
   Never attach to or terminate an existing Excel instance.
-- The CLI never starts Excel, never uses COM, and never parses, modifies, or
-  deletes a workbook. Only `run` spawns an editing child. `activity`
-  and `wait` never open workbooks. Coordination files stay under
+- The CLI never starts Excel, never uses COM, and never parses or edits
+  workbook contents. Never delete a series member. Only the staging cleanup
+  in ARCHITECTURE.md may discard verified duplicates or expire inactive
+  staging copies after 14 days. Honor upgrade grace and unpublished-edit
+  warnings. Only `run` spawns an editing child. `activity` and `wait` never
+  open workbooks. Coordination files stay under
   `.xllock/`. An admitted `run` or `manual` may also create one temporary
   `[편집중 - …].txt` indicator beside the series and move the finished
   output there from `.xllock/staging/`. Never replace existing files.

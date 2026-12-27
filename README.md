@@ -8,7 +8,9 @@ as two writers start from the same version. `xllock run` gives one writer at a
 time the newest version and a place to save the next one, and refuses to
 start while the person has a series member open for editing in Excel.
 
-The CLI never parses, modifies, or deletes a workbook. The command it runs does
+The CLI never parses or edits workbook contents or deletes a series
+member. [Staging copies can expire after 14 days](#staging-cleanup).
+The command it runs does
 the editing, with Excel or a file library; xllock moves the finished file
 into place under the next version's name.
 
@@ -37,6 +39,11 @@ hook that runs after every shell command in an agent session: it prints
 nothing when all is well and reports each new stray version once, on
 stderr with exit status 2, so the session that saved it can redo the write.
 
+Both `audit` and `cleanup` scan 12 levels below the root by default.
+Use `--max-depth 0` for the root alone, `--max-depth 20` for 20 levels,
+or `--max-depth unlimited` for every eligible subfolder. The hook keeps
+its existing limits.
+
 **0.3.0** asks how to group different suffixes before selecting a base.
 Update the Windows CLI, [Explorer companion](#edit-from-explorer) and
 [agent skill](skills/xllock) together. A 0.2.x CLI ignores saved grouping
@@ -50,6 +57,46 @@ Older versions cannot yield to a waiting person.
 `xllock --help` is the command reference. [PLAN.md](PLAN.md) owns the decisions,
 milestones, and next action. [ARCHITECTURE.md](ARCHITECTURE.md) describes
 the design as built.
+
+## Staging cleanup
+
+**Copy any draft you need to keep outside `.xllock/` promptly.** xllock
+can permanently delete inactive working copies after 14 days, even if
+they contain unique changes. This includes failed saves, intermediate
+Save As drafts and identifiable copies from older releases. Published
+versions never expire.
+
+Successful edits and confirmed unchanged Explorer closes check the local
+workbook folder. No scheduled task is required. The 14 days start from
+the latest of run folder creation, file creation, last write and any
+recorded finish. Each folder also gets 14 days from its first automatic
+maintenance or `cleanup --apply` under this policy before age-based
+deletion starts. xllock can remove
+verified duplicates immediately when it confirms an independent copy
+in the same series and no recovery protection applies.
+
+Review reminders begin after seven days. For unresolved Explorer edits,
+xllock also gives at least seven days after issuing a `staging_expiry`
+warning to the caller. Check the recovery path promptly. An idle folder
+may go unchecked until the next edit, so other expired drafts can
+disappear on that first pass.
+
+```powershell
+xllock cleanup --root . --pretty
+xllock cleanup --root . --max-depth unlimited --pretty
+xllock cleanup --root . --apply --pretty
+```
+
+The first two commands preview the tree at different depths. The third
+rescans at the default depth and permanently removes eligible copies.
+Use the same depth for preview and apply to cover the same folders.
+Apply does not use a saved preview.
+Review the paths and reasons in `result.items`. A partial scan reports
+`incomplete`. Empty directories without a known owner stay untouched.
+
+Preview and `status` are read-only. Neither starts the grace period.
+Check `result.staging` in `status` for the selected series. Active,
+open or inaccessible copies stay in place until a later safe check.
 
 ## When names differ after the timestamp
 
@@ -180,8 +227,9 @@ xllock or another program has one open), nothing is published, the copy
 it tried stays in `.xllock/staging/` and you can keep editing. Ctrl+S is
 unchanged. Read-only views do not intercept Save As.
 
-If a saved edit cannot be published when you close, nothing is lost: the
-working copy stays in `.xllock/staging/` and the message shows its path.
+If a saved edit cannot be published when you close, the message shows
+the temporary working copy in `.xllock/staging/`. Recover it before
+[staging cleanup](#staging-cleanup) expires it.
 From 0.3.3 agents working on the series are also told about it until one of
 them includes it, you decline it, or the working copy is deleted.
 
@@ -220,13 +268,20 @@ keeps the latest failure with its timestamp in
 `%LOCALAPPDATA%\xllock\excel-open-error.log` when writable. It omits
 workbook names, paths and Excel's message text.
 
+To identify an Excel process that stays open, Explorer records its process
+ID and creation time when it starts a fresh editing or read-only session.
+It keeps up to 128 recent [session snapshots](ARCHITECTURE.md#excel-session-diagnostics)
+in `%LOCALAPPDATA%\xllock\excel-sessions\` when writable. These local records
+omit workbook names, paths and error messages. A confirmed close applies
+only to the tracked workbook. Other workbooks in that Excel instance may
+still have unsaved changes. Missing records leave the origin unknown.
+
 If publication fails, **keep the working copy**. Find it by its reported
 path, `status`'s `staged` list or **xllock 작업 현황 > 작업 사본 폴더 열기**.
 The folder contains copies for all series there. Compare the relevant
 copy with the latest version and decide
 which edits to carry forward. For safety, the launcher also leaves
-unpublished copies after a failed launch, Save As or closing without
-changes. A staged path alone does not mean edits were saved.
+unpublished copies after a failed launch or Save As. A staged path alone does not mean edits were saved.
 After a crash, save any surviving Excel
 window's work separately and compare it before continuing. No automatic
 merge or recovery publication occurs. Releasing a lock lets active agents
