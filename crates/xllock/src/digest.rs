@@ -23,11 +23,12 @@ impl Digest {
         let mut hasher = Sha256::new();
         let mut buf = vec![0; 1 << 16];
         loop {
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                break;
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
             }
-            hasher.update(&buf[..n]);
         }
         Ok(Self(hasher.finalize().into()))
     }
@@ -81,6 +82,22 @@ impl<'de> Deserialize<'de> for Digest {
 #[cfg(test)]
 mod tests {
     use super::Digest;
+    use std::io::{self, Read};
+
+    #[test]
+    fn streaming_digest_retries_only_interrupted_reads() {
+        struct FaultOnce(Option<io::ErrorKind>);
+
+        impl Read for FaultOnce {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                self.0.take().map_or(Ok(0), |kind| Err(kind.into()))
+            }
+        }
+
+        let input = |kind| b"a".as_slice().chain(FaultOnce(Some(kind))).chain(b"bc".as_slice());
+        assert_eq!(Digest::of_reader(input(io::ErrorKind::Interrupted)).unwrap(), Digest::of_bytes(b"abc"));
+        assert_eq!(Digest::of_reader(input(io::ErrorKind::TimedOut)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
 
     #[test]
     fn hex_round_trips() {

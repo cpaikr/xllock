@@ -422,6 +422,15 @@ mod tests {
     }
 
     #[test]
+    fn split_series_keep_their_lock_key_and_family_ledger() {
+        let mut s = SeriesRef::from_path(Path::new(r"C:\work\Lead_261210_1600_Review.XLSX")).unwrap();
+        s.rule = Rule::Split;
+        // SHA-256 of b"lead.xlsx\0_review", shared with earlier writers.
+        assert_eq!(s.key(), "split-5a419d1acac035968f96ffb170129f8430d364bcdcb008be7acca3fbbb83b42d");
+        assert_eq!(s.ledger_path(), Path::new(r"C:\work\.xllock\lead.xlsx.jsonl"));
+    }
+
+    #[test]
     fn reserved_device_names_are_refused() {
         for name in ["NUL", "nul", "CON", "Prn", "AUX", "COM1", "com0", "LPT9", "COM\u{b9}", "com\u{b2}", "LPT\u{b3}"] {
             let path = format!(r"C:\work\{name}_261210_1600.xlsx");
