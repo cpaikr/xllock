@@ -245,9 +245,8 @@ impl SeriesRef {
     /// A split key contains no dot, so it cannot alias a prefix.extension key.
     pub fn key(&self) -> String {
         if let Some(suffix) = self.split_suffix() {
-            use sha2::{Digest as _, Sha256};
             let identity = format!("{}\0{suffix}", self.family_key());
-            format!("split-{:x}", Sha256::digest(identity.as_bytes()))
+            format!("split-{}", crate::Digest::of_bytes(identity.as_bytes()))
         } else {
             self.family_key()
         }
@@ -420,6 +419,15 @@ mod tests {
         for bad in [r"C:\work\Lead.xlsx", r"C:\work\Lead_261210_1600.csv", r"C:\work\~$Lead_261210_1600.xlsx"] {
             assert_eq!(SeriesRef::from_path(Path::new(bad)).unwrap_err(), NotASeries::NotStamped, "{bad}");
         }
+    }
+
+    #[test]
+    fn split_series_keep_their_lock_key_and_family_ledger() {
+        let mut s = SeriesRef::from_path(Path::new(r"C:\work\Lead_261210_1600_Review.XLSX")).unwrap();
+        s.rule = Rule::Split;
+        // SHA-256 of b"lead.xlsx\0_review", shared with earlier writers.
+        assert_eq!(s.key(), "split-5a419d1acac035968f96ffb170129f8430d364bcdcb008be7acca3fbbb83b42d");
+        assert_eq!(s.ledger_path(), Path::new(r"C:\work\.xllock\lead.xlsx.jsonl"));
     }
 
     #[test]

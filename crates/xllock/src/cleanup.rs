@@ -519,7 +519,8 @@ impl Scan<'_> {
             {
                 return Ok(());
             }
-            latest = latest.max(e.finished_at.into());
+            // Never expire a draft on file times alone if its recorded finish cannot be represented.
+            latest = latest.max(SystemTime::try_from(e.finished_at).map_err(io::Error::other)?);
             unresolved = e.unpublished_edit.is_some() && !resolved;
             recovery = e.unpublished_edit.is_some()
                 || e.outcome == Outcome::Abandoned

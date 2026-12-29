@@ -14,7 +14,7 @@ license = "Elastic-2.0"
 [workspace.dependencies]
 clap = { version = "4.5", features = ["derive"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
-jiff = { version = "0.2", features = ["serde"] }
+jiff = { version = "1.0", features = ["serde"] }
 renamore = "0.3"
 # Blocking client for `xllock upgrade` only; rustls with the platform verifier,
 # as in darty. `system-proxy` reads the Windows system proxy settings, as the
@@ -22,7 +22,7 @@ renamore = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
-sha2 = "0.10"
+sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 win32job = "2.1"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

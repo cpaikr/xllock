@@ -237,7 +237,7 @@ fn prepare(
     editor: Editor,
 ) -> Result<Prepared, Error> {
     let chosen = request.base.as_deref().map(file_name);
-    let now = jiff::Zoned::now();
+    let now = jiff::ZonedDateTime::now();
 
     let members = series.members()?;
     let Some(newest) = members.last() else {
@@ -385,7 +385,7 @@ fn prepare(
 /// The stamp for a version saved now: the current minute, or the minute
 /// after the newest member when that is not earlier.
 fn next_stamp(newest: Stamp) -> Option<Stamp> {
-    match Stamp::from_civil(jiff::Zoned::now().datetime()) {
+    match Stamp::from_civil(jiff::ZonedDateTime::now().datetime()) {
         Some(now) => Stamp::next_after(newest, now),
         None => newest.next_minute(),
     }
