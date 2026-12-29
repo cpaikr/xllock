@@ -15,7 +15,11 @@ impl Digest {
         Self::of_reader(std::fs::File::open(path)?)
     }
 
-    pub(crate) fn of_reader(mut file: impl std::io::Read) -> std::io::Result<Self> {
+    pub fn of_bytes(bytes: &[u8]) -> Self {
+        Self(Sha256::digest(bytes).into())
+    }
+
+    pub fn of_reader(mut file: impl std::io::Read) -> std::io::Result<Self> {
         let mut hasher = Sha256::new();
         let mut buf = vec![0; 1 << 16];
         loop {

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
+use xllock::Digest;
 
 const XLLOCK: &str = env!("CARGO_BIN_EXE_xllock");
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -198,7 +198,7 @@ fn serve(mut socket: TcpStream, routes: &Routes, requests: &Mutex<Vec<String>>) 
 }
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Digest::of_bytes(bytes).to_string()
 }
 
 fn release_archive(executable: &[u8]) -> Vec<u8> {

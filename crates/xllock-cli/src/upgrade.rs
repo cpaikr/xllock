@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
+use xllock::Digest;
 
 use crate::commands::Output;
 use crate::envelope::Failure;
@@ -406,7 +406,7 @@ fn is_sha256(value: &str) -> bool {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Digest::of_bytes(bytes).to_string()
 }
 
 /// The installation receipt the release installer and upgrades write.
@@ -638,9 +638,14 @@ fn receipt_json(receipt: &Receipt) -> Vec<u8> {
 /// The SHA-256 of an installed executable; `None` when it cannot be read or
 /// exceeds the size bound.
 fn file_sha256(path: &Path) -> Option<String> {
-    let mut hasher = Sha256::new();
-    let copied = File::open(path).and_then(|file| std::io::copy(&mut file.take(MAX_EXECUTABLE_BYTES + 1), &mut hasher));
-    copied.ok().filter(|&copied| copied <= MAX_EXECUTABLE_BYTES).map(|_| format!("{:x}", hasher.finalize()))
+    bounded_sha256(File::open(path).ok()?, MAX_EXECUTABLE_BYTES)
+}
+
+fn bounded_sha256(reader: impl std::io::Read, max_bytes: u64) -> Option<String> {
+    // Read one byte past the limit to distinguish exact fits from oversized files.
+    let mut bounded = reader.take(max_bytes + 1);
+    let digest = Digest::of_reader(&mut bounded).ok()?;
+    (bounded.limit() != 0).then(|| digest.to_string())
 }
 
 /// Creates `path` with `bytes` and flushes it to disk; removes it on failure.
@@ -755,6 +760,14 @@ mod tests {
             .collect::<Vec<_>>();
         names.sort();
         names
+    }
+
+    #[test]
+    fn executable_digest_preserves_lowercase_hex_and_rejects_oversized_input() {
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256_hex(b"abc"), expected);
+        assert_eq!(bounded_sha256(&b"abc"[..], 3).as_deref(), Some(expected));
+        assert_eq!(bounded_sha256(&b"abcd"[..], 3), None);
     }
 
     #[test]

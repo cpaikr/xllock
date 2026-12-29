@@ -245,9 +245,8 @@ impl SeriesRef {
     /// A split key contains no dot, so it cannot alias a prefix.extension key.
     pub fn key(&self) -> String {
         if let Some(suffix) = self.split_suffix() {
-            use sha2::{Digest as _, Sha256};
             let identity = format!("{}\0{suffix}", self.family_key());
-            format!("split-{:x}", Sha256::digest(identity.as_bytes()))
+            format!("split-{}", crate::Digest::of_bytes(identity.as_bytes()))
         } else {
             self.family_key()
         }
