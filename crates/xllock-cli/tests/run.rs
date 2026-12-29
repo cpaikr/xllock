@@ -139,7 +139,7 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 fn stamp_now() -> String {
-    jiff::Zoned::now().strftime("%y%m%d_%H%M").to_string()
+    jiff::ZonedDateTime::now().strftime("%y%m%d_%H%M").to_string()
 }
 
 fn sha256_of(json: &Value) -> &str {
